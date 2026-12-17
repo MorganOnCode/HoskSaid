@@ -66,12 +66,26 @@ docker exec -e PGPASSWORD="$PGPASSWORD" "$CONTAINER" \
 log "backing up app secrets (.env)"
 restic backup --tag hosksaid --tag secrets "${APP_DIR}/.env"
 
-# Retention is applied PER snapshot-type: a same-day keep-daily would otherwise
-# keep only one of the (db, secrets) pair each night and evict the other.
-# --group-by host,tags: db dumps use a dated --stdin-filename, so the default
-# host,paths grouping made every night its own group and nothing was ever removed.
-log "applying retention (keep 7 daily / 4 weekly / 6 monthly, per type)"
-restic forget --tag db      --group-by host,tags --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
-restic forget --tag secrets --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
+# Retention: keep the newest snapshot plus at most 10 earlier ones (11 in total),
+# separately for each type (db, secrets), so the repo cannot grow without bound.
+# Per type, because one shared policy would count a night's db + secrets pair
+# against each other. --group-by host,tags: db dumps use a dated
+# --stdin-filename, so restic's default host,paths grouping made every night
+# its own group and nothing was ever removed (the repo grew to 200 dumps).
+KEEP=11
+log "applying retention (keep the newest ${KEEP} snapshots per type)"
+for t in db secrets; do
+  restic forget --tag "$t" --group-by host,tags --keep-last "$KEEP" --prune
+done
+
+# Guard: if retention did not hold, fail loudly (exit 1, logged) instead of
+# letting the bucket inflate. The 05:00 verify job checks the same limit.
+for t in db secrets; do
+  n=$(restic snapshots --tag "$t" --json | grep -o '"short_id"' | wc -l)
+  if (( n > KEEP )); then
+    log "ERROR: ${n} '${t}' snapshots after retention (limit ${KEEP}); repo is growing"
+    exit 1
+  fi
+done
 
 log "hosksaid backup complete"
