@@ -68,8 +68,10 @@ restic backup --tag hosksaid --tag secrets "${APP_DIR}/.env"
 
 # Retention is applied PER snapshot-type: a same-day keep-daily would otherwise
 # keep only one of the (db, secrets) pair each night and evict the other.
+# --group-by host,tags: db dumps use a dated --stdin-filename, so the default
+# host,paths grouping made every night its own group and nothing was ever removed.
 log "applying retention (keep 7 daily / 4 weekly / 6 monthly, per type)"
-restic forget --tag db      --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
+restic forget --tag db      --group-by host,tags --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
 restic forget --tag secrets --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
 
 log "hosksaid backup complete"
