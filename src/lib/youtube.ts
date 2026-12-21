@@ -77,6 +77,25 @@ export async function getChannel(channelId: string): Promise<YouTubeChannel | nu
     };
 }
 
+// The uploads playlist never changes for a channel; look it up once per run.
+const uploadsPlaylistCache = new Map<string, string>();
+async function getUploadsPlaylistId(channelId: string): Promise<string> {
+    const cached = uploadsPlaylistCache.get(channelId);
+    if (cached) return cached;
+    const url = new URL(`${YOUTUBE_API_BASE}/channels`);
+    url.searchParams.set('part', 'contentDetails');
+    url.searchParams.set('id', channelId);
+    url.searchParams.set('key', getApiKey());
+    const response = await fetch(url.toString());
+    const data = await response.json();
+    if (!response.ok || !data.items?.length) {
+        throw new Error(`Could not find channel ${channelId}: ${data.error?.message || 'no items'}`);
+    }
+    const id = data.items[0].contentDetails.relatedPlaylists.uploads as string;
+    uploadsPlaylistCache.set(channelId, id);
+    return id;
+}
+
 // Get all videos from a channel (paginated)
 export async function getChannelVideos(
     channelId: string,
@@ -89,20 +108,7 @@ export async function getChannelVideos(
     const apiKey = getApiKey();
     const { maxResults = 50, pageToken, publishedAfter } = options;
 
-    // First, get the uploads playlist ID
-    const channelUrl = new URL(`${YOUTUBE_API_BASE}/channels`);
-    channelUrl.searchParams.set('part', 'contentDetails');
-    channelUrl.searchParams.set('id', channelId);
-    channelUrl.searchParams.set('key', apiKey);
-
-    const channelResponse = await fetch(channelUrl.toString());
-    const channelData = await channelResponse.json();
-
-    if (!channelResponse.ok || !channelData.items?.length) {
-        throw new Error('Could not find channel');
-    }
-
-    const uploadsPlaylistId = channelData.items[0].contentDetails.relatedPlaylists.uploads;
+    const uploadsPlaylistId = await getUploadsPlaylistId(channelId);
 
     // Get videos from uploads playlist
     const playlistUrl = new URL(`${YOUTUBE_API_BASE}/playlistItems`);
@@ -155,6 +161,7 @@ export async function getChannelVideos(
                 viewCount: details?.viewCount || 0,
                 channelId: item.snippet.channelId,
                 channelTitle: item.snippet.channelTitle,
+                liveBroadcastContent: details?.liveBroadcastContent,
             };
         }
     );
@@ -173,12 +180,13 @@ export async function getChannelVideos(
 // Get video details (duration, view count)
 export async function getVideoDetails(
     videoIds: string[]
-): Promise<{ id: string; duration: string; viewCount: number }[]> {
+): Promise<{ id: string; duration: string; viewCount: number; liveBroadcastContent?: YouTubeVideo['liveBroadcastContent'] }[]> {
     if (videoIds.length === 0) return [];
 
     const apiKey = getApiKey();
     const url = new URL(`${YOUTUBE_API_BASE}/videos`);
-    url.searchParams.set('part', 'contentDetails,statistics');
+    // snippet costs nothing extra (videos.list is 1 unit per call) and carries liveBroadcastContent.
+    url.searchParams.set('part', 'snippet,contentDetails,statistics');
     url.searchParams.set('id', videoIds.join(','));
     url.searchParams.set('key', apiKey);
 
@@ -192,12 +200,14 @@ export async function getVideoDetails(
     return data.items.map(
         (item: {
             id: string;
+            snippet?: { liveBroadcastContent?: YouTubeVideo['liveBroadcastContent'] };
             contentDetails: { duration: string };
-            statistics: { viewCount: string };
+            statistics: { viewCount?: string };
         }) => ({
             id: item.id,
             duration: item.contentDetails.duration,
-            viewCount: parseInt(item.statistics.viewCount || '0', 10),
+            viewCount: parseInt(item.statistics?.viewCount || '0', 10),
+            liveBroadcastContent: item.snippet?.liveBroadcastContent,
         })
     );
 }

@@ -8,26 +8,32 @@
  * deep-link to its moment in the video. Falls back to char-windowing the cleaned
  * text (untimed) for videos ingested before segments were captured.
  *
- * Bounded and resumable (2026-11 restart):
- *   --dry-run         count videos/chunks/estimated tokens; makes NO API calls
- *   --limit=N         at most N videos (default 10)
- *   --max-chunks=N    stop before embedding more than N chunks in this run (default 2000)
- *   --video=<uuid>    one video
- * Each video's chunks are embedded first and written in one transaction, so an
- * interrupted run never leaves a half-embedded video (which the NOT EXISTS
- * selection would otherwise skip forever). Re-running resumes where it stopped.
- * Chunk text is entity-decoded (`&amp;#39;` -> `'`) before embedding.
+ * Bounded and resumable:
+ *   --dry-run          count videos/chunks/estimated tokens; makes NO API calls
+ *   --limit=N          at most N videos (default 10)
+ *   --max-chunks=N     stop before embedding more than N chunks in this run (default 2000)
+ *   --video=<uuid>     one video
+ *   --upgrade-untimed  also redo videos whose chunks are untimed but that now have
+ *                      timed segments (after a --reingest backfill). Each video is
+ *                      swapped in one transaction, so search keeps working throughout.
+ *                      Replacing chunks gives them new ids.
+ * Chunks are embedded ~100 per API request and a video's chunks are written in
+ * one transaction, so an interrupted run never leaves a half-embedded video.
+ * Re-running resumes where it stopped. Chunk text is entity-decoded
+ * (`&amp;#39;` -> `'`) before embedding.
  */
 
 import { config } from 'dotenv';
 config(); // reads .env
 
 import { sql, toVectorLiteral } from '../lib/db';
-import { generateEmbedding } from '../lib/llm';
+import { generateEmbeddings as embedBatch } from '../lib/llm';
+import { batches } from '../lib/ingest-utils';
 import { decodeEntities } from '../lib/text';
 
 const CHUNK_SIZE = 1000;
 const CHUNK_OVERLAP = 100;
+const EMBED_BATCH = 100;
 
 function getArg(name: string): string | null {
     const arg = process.argv.find((a) => a.startsWith(`--${name}=`));
@@ -106,46 +112,48 @@ async function generateEmbeddings() {
     const maxChunks = parseInt(getArg('max-chunks') || '2000', 10);
     const dryRun = process.argv.includes('--dry-run');
     const videoIdArg = getArg('video');
+    const upgradeUntimed = process.argv.includes('--upgrade-untimed');
 
-    console.log(`🧠 Generating Semantic Embeddings (videos ≤ ${limit}, chunks ≤ ${maxChunks}${dryRun ? ', DRY RUN — no API calls' : ''})...`);
+    console.log(`🧠 Generating semantic embeddings (videos ≤ ${limit}, chunks ≤ ${maxChunks}${upgradeUntimed ? ', upgrading untimed chunks' : ''}${dryRun ? ', DRY RUN — no API calls' : ''})...`);
 
-    // Completed videos that have a transcript but no chunks yet.
+    // Completed videos with a transcript and no chunks yet; with
+    // --upgrade-untimed, also those whose chunks are untimed but that now have
+    // timed segments.
     const videos = await sql<{
         id: string;
         title: string;
         cleaned_text: string | null;
         raw_text: string | null;
+        segments: TimedSegment[] | string | null;
+        has_chunks: boolean;
     }[]>`
-        SELECT v.id, v.title, t.cleaned_text, t.raw_text
+        SELECT v.id, v.title, t.cleaned_text, t.raw_text, t.segments,
+               EXISTS (SELECT 1 FROM transcript_chunks tc WHERE tc.video_id = v.id) AS has_chunks
         FROM videos v
         JOIN transcripts t ON t.video_id = v.id
         WHERE v.status = 'completed'
           ${videoIdArg ? sql`AND v.id = ${videoIdArg}` : sql``}
-          AND NOT EXISTS (SELECT 1 FROM transcript_chunks tc WHERE tc.video_id = v.id)
+          AND (
+            NOT EXISTS (SELECT 1 FROM transcript_chunks tc WHERE tc.video_id = v.id)
+            ${upgradeUntimed ? sql`OR (
+                jsonb_typeof(t.segments) = 'array' AND jsonb_array_length(t.segments) > 0
+                AND EXISTS (SELECT 1 FROM transcript_chunks tc WHERE tc.video_id = v.id AND tc.start_time IS NULL)
+            )` : sql``}
+          )
         ORDER BY v.published_at DESC NULLS LAST
         LIMIT ${limit}
     `;
 
-    console.log(`Found ${videos.length} videos without chunks.`);
+    console.log(`Found ${videos.length} videos to process.`);
     let processedCount = 0;
+    let failedCount = 0;
+    let chunkTotal = 0;
     let chunkBudget = maxChunks;
     let plannedChunks = 0;
     let plannedChars = 0;
 
     for (const video of videos) {
-        // Prefer timed caption cues (gives each chunk a start/end for deep-links);
-        // fall back to char-windowing the cleaned text. The segments fetch is
-        // defensive so it works before the `segments` column migration is applied.
-        let segments: TimedSegment[] | null = null;
-        try {
-            const [row] = await sql<{ segments: TimedSegment[] | string | null }[]>`
-                SELECT segments FROM transcripts WHERE video_id = ${video.id}
-            `;
-            segments = normalizeSegments(row?.segments);
-        } catch {
-            segments = null; // column not present yet
-        }
-
+        const segments = normalizeSegments(video.segments);
         let chunks: Chunk[];
         if (segments) {
             chunks = chunkSegments(segments);
@@ -167,40 +175,47 @@ async function generateEmbeddings() {
         plannedChunks += chunks.length;
         plannedChars += chunks.reduce((n, c) => n + c.text.length, 0);
 
+        const label = `${video.title.slice(0, 70)} (${chunks.length} chunks${segments ? ', timed' : ''}${video.has_chunks ? ', replacing' : ''})`;
         if (dryRun) {
-            console.log(`   📝 Would embed: ${video.title} (${chunks.length} chunks${segments ? ', timed' : ''})`);
+            console.log(`   📝 Would embed: ${label}`);
             continue;
         }
-
-        console.log(
-            `   🎬 Processing: ${video.title} (${chunks.length} chunks${segments ? ', timed' : ''})`
-        );
+        console.log(`   🎬 ${label}`);
 
         try {
             // Embed everything first; write all-or-nothing.
-            const embedded: { chunk: Chunk; vec: string }[] = [];
-            for (const chunk of chunks) {
-                const embedding = await generateEmbedding(chunk.text);
-                if (!embedding.length) throw new Error('empty embedding');
-                embedded.push({ chunk, vec: toVectorLiteral(embedding) });
+            const vectors: number[][] = [];
+            for (const batch of batches(chunks, EMBED_BATCH)) {
+                vectors.push(...(await embedBatch(batch.map((c) => c.text))));
             }
+            if (vectors.length !== chunks.length || vectors.some((v) => !v.length)) throw new Error('empty or missing embedding');
+            const rows = chunks.map((c, i) => ({
+                video_id: video.id,
+                content: c.text,
+                start_time: c.start,
+                end_time: c.end,
+                embedding: toVectorLiteral(vectors[i]),
+            }));
             await sql.begin(async (tx) => {
-                for (const { chunk, vec } of embedded) {
-                    await tx`
-                        INSERT INTO transcript_chunks (video_id, content, start_time, end_time, embedding)
-                        VALUES (${video.id}, ${chunk.text}, ${chunk.start}, ${chunk.end}, ${vec}::vector)
-                    `;
+                await tx`DELETE FROM transcript_chunks WHERE video_id = ${video.id}`;
+                for (const part of batches(rows, 200)) {
+                    await tx`INSERT INTO transcript_chunks ${tx(part, 'video_id', 'content', 'start_time', 'end_time', 'embedding')}`;
                 }
             });
             processedCount++;
-            console.log(`      ✅ ${embedded.length} chunks saved${segments ? ' (timed)' : ''}.`);
+            chunkTotal += rows.length;
         } catch (e) {
-            console.error('      Embedding failed; nothing written for this video:', e instanceof Error ? e.message : e);
+            failedCount++;
+            console.error('      ❌ Embedding failed; nothing written for this video (will retry next run):', e instanceof Error ? e.message : e);
         }
     }
 
     const estTokens = Math.ceil(plannedChars / 4);
-    console.log(`\n${dryRun ? '📝 Dry run' : '✅ Finished'}: ${dryRun ? 'would embed' : 'embedded'} ${plannedChunks} chunks (~${estTokens} tokens) across ${dryRun ? 'the listed' : processedCount} videos.`);
+    if (dryRun) {
+        console.log(`\n📝 Dry run: would embed ${plannedChunks} chunks (~${estTokens} tokens).`);
+    } else {
+        console.log(`\n✅ Finished. Videos embedded: ${processedCount} (${chunkTotal} chunks, ~${estTokens} tokens), failed: ${failedCount}`);
+    }
     await sql.end({ timeout: 5 });
 }
 

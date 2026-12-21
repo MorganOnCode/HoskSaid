@@ -61,44 +61,71 @@ connection, writing into the VPS database through an SSH tunnel.
    DEFAULT_CHANNEL_ID=UCiJiqEvUZxT6isIaXK7RXTg
    ```
    (`<POSTGRES_PASSWORD>` is the value from the VPS `/opt/hosksaid/.env`.)
-3. **Run the scripts** exactly as before:
+3. **Run the pipeline** (new videos, then their search chunks):
    ```bash
-   npm run ingest -- --channel=UCiJiqEvUZxT6isIaXK7RXTg --limit=20
-   npm run enrich -- --limit=50
-   npm run generate-embeddings -- --limit=50
+   npm run pipeline
    ```
-   `yt-dlp` + `ffmpeg` must be installed locally for the Whisper fallback on
-   caption-less videos (`brew install yt-dlp ffmpeg`).
+   which is `npm run ingest -- --channel=$DEFAULT_CHANNEL_ID && npm run generate-embeddings`.
+   Paging stops at the first page of uploads that is already ingested, so a
+   daily run costs ~3 YouTube API units. Useful flags for `ingest`:
+   `--limit=N`, `--full` (scan the whole channel, e.g. to retry old failures),
+   `--no-whisper` (never pay for Whisper), `--dry-run`.
+
+   `yt-dlp`, `ffmpeg` and `deno` (for YouTube's n-challenge solver) must be
+   installed locally (`brew install yt-dlp ffmpeg deno`); keep yt-dlp current
+   (`brew upgrade yt-dlp`), it is what breaks first when YouTube changes.
+   If the bot check bites, set `YTDLP_COOKIES_FROM_BROWSER=safari` (or chrome,
+   brave, firefox) in `.env`; both the caption fetch and the Whisper download use it.
+
+### How a transcript is chosen
+
+1. yt-dlp json3 captions (manual English first, else auto-generated).
+2. If none, or they look partial (under 300 characters a minute on a video over
+   2 minutes), the request behind YouTube's own transcript panel (`get_panel`,
+   the method the YouTube → Claude Transcriber extension uses since late 2026).
+3. If still none or partial, Whisper (~$0.006 a minute; 10-minute chunks, three
+   at a time, with a Cardano vocabulary prompt). The longest result wins.
+
+Every path keeps timed cues. When YouTube changes something, find out which path
+still works with `npm run test-transcript -- --video=VIDEO_ID` (add `--whisper`
+to include the paid path). It writes nothing.
 
 To automate, add a `cron`/`launchd` job on the laptop that opens the tunnel
-(`ssh -fNL ...`) then runs the three scripts. Kept manual by default.
+(`ssh -fNL ...`) then runs `npm run pipeline`. Kept manual by default.
+
+## Repairing truncated cleaned text (VPS or laptop, OpenAI only)
+
+Until 2026-12-07 the LLM cleaner dropped text on long or unpunctuated
+transcripts (85 videos had cleaned text under 60% of the raw text; one kept 150
+of 37,331 characters). Redo them, with summaries and tags, with:
+```bash
+npm run enrich -- --truncated --limit=100
+```
 
 ## Timestamp backfill (laptop — required for seek/deep-links on old videos)
 
-The archive was ingested before `transcripts.segments` existed, so existing
-`transcript_chunks` are **untimed** (`start_time` NULL) and there is no way to
-retrofit timestamps from the stored plain text. Re-fetch transcripts (captures
-timed cues) and rebuild the chunks. yt-dlp now captures timing automatically;
-`--reingest` forces re-fetch of already-`completed` videos.
+Videos ingested before `transcripts.segments` existed have **untimed** chunks
+(`start_time` NULL), and timestamps can't be recovered from stored plain text.
+Re-fetch their transcripts, then swap their chunks:
 
-1. Apply the schema migration above (adds the `segments` column).
-2. Open the SSH tunnel and set `DATABASE_URL` as in "Ingestion" above.
-3. **Pilot (~50 videos):**
-   ```bash
-   npm run ingest -- --channel=UCiJiqEvUZxT6isIaXK7RXTg --limit=50 --reingest
-   psql "$DATABASE_URL" -c "DELETE FROM transcript_chunks;"   # clears old untimed chunks
-   npm run generate-embeddings -- --limit=50
-   ```
-   Verify: `psql "$DATABASE_URL" -c "SELECT count(*) FILTER (WHERE start_time IS NOT NULL) AS timed, count(*) FROM transcript_chunks;"`
-4. **Full archive (multi-session, rate-limited):** `npm run ingest -- --channel=UCiJiqEvUZxT6isIaXK7RXTg --reingest` in batches, then `DELETE FROM transcript_chunks;` and `npm run generate-embeddings -- --limit=1000`.
+```bash
+npm run ingest -- --channel=UCiJiqEvUZxT6isIaXK7RXTg --reingest --untimed --skip-llm --limit=50
+npm run generate-embeddings -- --upgrade-untimed
+```
 
-`DELETE FROM transcript_chunks` briefly empties Ask until the re-embed finishes.
-The ~52 caption-less videos fall back to Whisper (timed segments too). Embeddings
-have no YouTube dependency, so `generate-embeddings` can also run on the VPS.
+- `--untimed` skips videos that already have timed cues; `--skip-llm` keeps the
+  existing cleaned text and summary, so the backfill costs no OpenAI calls
+  beyond embeddings (and Whisper for caption-less videos).
+- A re-ingest deletes that video's old chunks and chapters in the same
+  transaction; `--upgrade-untimed` re-embeds any video whose chunks are untimed
+  but now has timed cues, one video per transaction, so Ask keeps working.
+- Run it in batches of ~50 across sessions to stay clear of YouTube's limits.
+
+Verify: `psql "$DATABASE_URL" -c "SELECT count(*) FILTER (WHERE start_time IS NOT NULL) AS timed, count(*) FROM transcript_chunks;"`
 
 ## Why not automate on the VPS?
 
-Tested 2026-05: 4/4 known-captioned videos returned NULL via `youtube-transcript`
+Tested 2026-05: 4/4 known-captioned videos returned NULL via the (now removed) `youtube-transcript` package
 from the VPS, and `yt-dlp` got "Sign in to confirm you're not a bot." A VPS-side
 timer would just pile up `failed` rows. If you ever want VPS-side automation,
 wire a residential proxy or a YouTube cookies file into `src/lib/transcript.ts`
