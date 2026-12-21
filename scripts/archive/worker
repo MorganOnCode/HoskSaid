@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+state="$HOME/.local/state/hosksaid-archive"
+mkdir -p "$state"
+exec 9>"$state/lock"
+flock -n 9 || exit 75
+exec /usr/bin/node --env-file=/opt/hosksaid/.env --import tsx src/scripts/archive.ts "$@"

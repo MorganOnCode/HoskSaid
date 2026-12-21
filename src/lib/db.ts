@@ -281,6 +281,8 @@ export async function getVideoByYoutubeId(
 
 /** Everything the /video/[id] page renders, in one query. */
 export interface VideoPageData {
+    summary_starts?: number[] | null;
+    channel_name: string | null;
     id: string;
     youtube_id: string;
     title: string;
@@ -311,7 +313,11 @@ export const getVideoPageData = cache(async (youtubeId: string): Promise<VideoPa
         SELECT
             v.id, v.youtube_id, v.title, v.description, v.published_at, v.duration_seconds,
             v.thumbnail_url, v.view_count, v.video_type, v.chapters, v.created_at,
+            (SELECT name FROM channels WHERE id=v.channel_id) AS channel_name,
             t.summary,
+            (SELECT l.details->'starts' FROM ingestion_logs l
+             WHERE l.video_id=v.id AND l.step='reviewed_notes' AND l.details->>'summary'=t.summary
+             ORDER BY l.created_at DESC LIMIT 1) AS summary_starts,
             COALESCE(t.cleaned_text, t.raw_text) AS transcript_text,
             (t.cleaned_text IS NOT NULL AND t.cleaned_text IS DISTINCT FROM t.raw_text) AS transcript_cleaned,
             COALESCE(

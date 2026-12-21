@@ -56,3 +56,6 @@ backups/
 
 # temp handoff docs (not for the repo)
 /.tmp/
+
+# python bytecode
+__pycache__/

@@ -1,0 +1,3 @@
+#!/bin/bash
+set -eu
+exec "$HOME/.local/share/hosk-minilm/env/bin/python" "$(dirname "$0")/local.py" "$@"

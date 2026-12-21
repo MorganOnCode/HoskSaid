@@ -1,0 +1,7 @@
+[Unit]
+Description=Process the next independent HoskSaid note batch
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=3min
+[Install]
+WantedBy=timers.target
