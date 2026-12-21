@@ -6,6 +6,9 @@
  *   npx tsx src/scripts/enrich.ts --limit=10
  *   npx tsx src/scripts/enrich.ts --video=<uuid>
  *   npx tsx src/scripts/enrich.ts --force --limit=5
+ *   npx tsx src/scripts/enrich.ts --truncated --limit=100
+ *       redo transcripts whose cleaned text is under 60% of the raw text: the
+ *       old cleaner silently dropped text on long or unpunctuated transcripts.
  */
 
 import { config } from 'dotenv';
@@ -23,6 +26,7 @@ async function enrichVideos() {
     const limit = parseInt(getArg('limit') || '10', 10);
     const videoIdArg = getArg('video');
     const forceUpdate = process.argv.includes('--force');
+    const truncated = process.argv.includes('--truncated');
 
     console.log('🧠 HoskSaid Enrichment Script');
     console.log('-----------------------------');
@@ -39,7 +43,9 @@ async function enrichVideos() {
         JOIN videos v ON v.id = t.video_id
         WHERE v.status = 'completed'
           ${videoIdArg ? sql`AND t.video_id = ${videoIdArg}` : sql``}
-          ${forceUpdate ? sql`` : sql`AND t.summary IS NULL`}
+          ${truncated
+              ? sql`AND t.raw_text IS NOT NULL AND length(coalesce(t.cleaned_text, '')) < 0.6 * length(t.raw_text)`
+              : forceUpdate ? sql`` : sql`AND t.summary IS NULL`}
         ORDER BY v.published_at DESC NULLS LAST
         LIMIT ${limit}
     `;
@@ -50,7 +56,7 @@ async function enrichVideos() {
         return;
     }
 
-    console.log(`🔍 Found ${transcripts.length} videos needing summaries.\n`);
+    console.log(`🔍 Found ${transcripts.length} videos to enrich${truncated ? ' (truncated cleaned text)' : ''}.\n`);
 
     let successCount = 0;
     let failCount = 0;

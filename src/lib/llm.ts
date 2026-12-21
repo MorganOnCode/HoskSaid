@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { decodeEntities, mapLimit, splitForCleaning } from './ingest-utils';
 
 let openaiClient: OpenAI | null = null;
 
@@ -13,67 +14,57 @@ export function getClient(): OpenAI {
     return openaiClient;
 }
 
-/**
- * Clean and format a raw transcript
- * Fixes grammar, punctuation, and formats into readable paragraphs
- */
-export async function cleanTranscript(rawText: string): Promise<string> {
-    const client = getClient();
+// ~3k tokens in per piece, so the cleaned output always fits under max_tokens.
+// (The old 30k-character pieces needed ~7k output tokens against a 4k cap, and
+// the cut-off text was silently lost.)
+const CLEAN_PIECE_CHARS = 12000;
+const CLEAN_CONCURRENCY = 4;
+// A cleaned piece shorter than this share of its input lost content (filler
+// removal alone takes ~10%); the raw piece is kept instead.
+const MIN_CLEAN_RATIO = 0.6;
 
-    // Split into chunks if the text is too long (roughly 10k tokens per chunk)
-    const maxChunkLength = 30000; // characters
-    const chunks: string[] = [];
-
-    if (rawText.length > maxChunkLength) {
-        // Split at sentence boundaries
-        const sentences = rawText.match(/[^.!?]+[.!?]+/g) || [rawText];
-        let currentChunk = '';
-
-        for (const sentence of sentences) {
-            if (currentChunk.length + sentence.length > maxChunkLength) {
-                chunks.push(currentChunk);
-                currentChunk = sentence;
-            } else {
-                currentChunk += sentence;
-            }
-        }
-        if (currentChunk) chunks.push(currentChunk);
-    } else {
-        chunks.push(rawText);
-    }
-
-    const cleanedChunks: string[] = [];
-
-    for (const chunk of chunks) {
-        const response = await client.chat.completions.create({
-            model: 'gpt-4o-mini',
-            messages: [
-                {
-                    role: 'system',
-                    content: `You are a transcript editor. Clean up the following transcript text:
+const CLEAN_PROMPT = `You are a transcript editor. Clean up the following transcript text:
 - Fix grammar and punctuation
 - Remove filler words (um, uh, like, you know) when excessive
 - Format into readable paragraphs
 - Preserve the original meaning and speaker's voice
 - Do NOT add content that wasn't in the original
 - Do NOT remove substantive content
-- Keep technical terms and names exactly as spoken
+- Keep technical terms and names exactly as spoken (Cardano, Ouroboros, Plutus, Midnight, Hydra, Mithril, IOG, Voltaire, ...)
+- The text may start or end mid-sentence: leave those edges as they are
 
-Return only the cleaned transcript, no explanations.`,
-                },
-                {
-                    role: 'user',
-                    content: chunk,
-                },
+Return only the cleaned transcript, no explanations.`;
+
+/**
+ * Clean and format a raw transcript: fixes grammar and punctuation and formats
+ * paragraphs. Never drops text: pieces that come back truncated are kept raw.
+ */
+export async function cleanTranscript(rawText: string): Promise<string> {
+    const client = getClient();
+    const pieces = splitForCleaning(decodeEntities(rawText), CLEAN_PIECE_CHARS);
+    let keptRaw = 0;
+
+    const cleaned = await mapLimit(pieces, CLEAN_CONCURRENCY, async (piece) => {
+        const response = await client.chat.completions.create({
+            model: 'gpt-4o-mini',
+            messages: [
+                { role: 'system', content: CLEAN_PROMPT },
+                { role: 'user', content: piece },
             ],
             temperature: 0.3,
-            max_tokens: 4000,
+            max_tokens: 8000,
         });
+        const choice = response.choices[0];
+        const out = (choice?.message.content || '').trim();
+        if (choice?.finish_reason !== 'stop' || out.length < piece.length * MIN_CLEAN_RATIO) {
+            keptRaw++;
+            return piece;
+        }
+        return out;
+    });
 
-        cleanedChunks.push(response.choices[0].message.content || chunk);
-    }
-
-    return cleanedChunks.join('\n\n');
+    if (keptRaw) console.log(`   ⚠️  ${keptRaw}/${pieces.length} transcript piece(s) kept raw (cleaner output was cut short)`);
+    return cleaned.join('\n\n');
 }
 
 /**
@@ -83,7 +74,8 @@ export async function generateSummary(text: string): Promise<string> {
     const client = getClient();
 
     // Truncate if too long
-    const maxLength = 50000;
+    // gpt-4o-mini reads 128k tokens; 300k chars (~75k tokens) covers a multi-hour stream.
+    const maxLength = 300000;
     const truncatedText = text.length > maxLength ? text.slice(0, maxLength) + '...' : text;
 
     const response = await client.chat.completions.create({
@@ -121,7 +113,7 @@ export async function generateTags(text: string): Promise<string[]> {
     const client = getClient();
 
     // Truncate if too long
-    const maxLength = 30000;
+    const maxLength = 120000;
     const truncatedText = text.length > maxLength ? text.slice(0, maxLength) + '...' : text;
 
     const response = await client.chat.completions.create({
@@ -199,4 +191,19 @@ export async function generateEmbedding(text: string): Promise<number[]> {
     });
 
     return response.data[0].embedding;
+}
+
+/**
+ * Embed many texts in one request (the API takes up to 2,048 inputs). Returns
+ * vectors in input order. Callers batch to ~100 to keep requests small.
+ */
+export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
+    if (texts.length === 0) return [];
+    const client = getClient();
+    const response = await client.embeddings.create({
+        model: 'text-embedding-3-small',
+        input: texts.map((t) => t.replace(/\s+/g, ' ').trim() || ' '),
+        dimensions: 1536,
+    });
+    return [...response.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
 }

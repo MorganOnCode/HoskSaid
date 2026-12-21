@@ -6,14 +6,22 @@
  *   npx tsx src/scripts/ingest.ts --channel=UCiJiqEvUZxT6isIaXK7RXTg
  *   npx tsx src/scripts/ingest.ts --video=VIDEO_ID
  *   npx tsx src/scripts/ingest.ts --channel=... --limit=10 --skip-llm
+ *
+ * Flags:
+ *   --reingest    re-fetch videos that are already completed (timestamp backfill)
+ *   --untimed     with --reingest: only videos whose transcript has no timed cues yet
+ *   --full        page through the whole channel; by default paging stops at the
+ *                 first page whose videos are all completed (uploads are newest-first)
+ *   --no-whisper  never pay for Whisper; keep partial captions or skip the video
+ *   --dry-run     list what would be processed, write nothing
  */
 
 import { config } from 'dotenv';
 config(); // reads .env; compose injects env directly in containers, where no .env exists
 
 import { sql } from '../lib/db';
-import { getChannel, getChannelVideos, getVideo, parseDuration } from '../lib/youtube';
-import { fetchTranscript } from '../lib/transcript';
+import { getChannel, getChannelVideos, getVideo, parseDuration, type YouTubeVideo } from '../lib/youtube';
+import { fetchTranscript, type TranscriptResult } from '../lib/transcript';
 import { transcribeWithWhisper } from '../lib/whisper';
 import { processTranscript } from '../lib/llm';
 
@@ -35,6 +43,9 @@ const dryRun = hasFlag('dry-run');
 // existing archive was ingested before transcripts.segments existed, so a
 // re-fetch is the only way to capture timed cues. See MIGRATION_RUNBOOK.md.
 const reingest = hasFlag('reingest');
+const full = hasFlag('full');
+const untimedOnly = hasFlag('untimed');
+const noWhisper = hasFlag('no-whisper');
 
 if (!channelId && !videoId) {
     console.error('Usage: npx tsx src/scripts/ingest.ts --channel=CHANNEL_ID [--limit=N] [--skip-llm]');
@@ -86,45 +97,65 @@ async function logStep(
 
 // --- per-video ingestion ---------------------------------------------------
 
+type IngestOutcome = { success?: boolean; skipped?: boolean; failed?: boolean; error?: string };
+
+/** Captions first; Whisper only when they are missing or look partial, keeping the longer text. */
+async function getTranscript(video: YouTubeVideo, durationSeconds: number): Promise<TranscriptResult | null> {
+    const captions = await fetchTranscript(video.id, { durationSeconds });
+    if (captions && !captions.incomplete) return captions;
+    if (noWhisper) {
+        if (captions) console.log(`   ⚠️  Captions look partial; keeping them (--no-whisper)`);
+        return captions;
+    }
+    console.log(`   ⚠️  ${captions ? 'Captions look partial' : 'No captions found'}. Trying Whisper (~$${(0.006 * durationSeconds / 60).toFixed(2)})...`);
+    const whisper = await transcribeWithWhisper(video.id, durationSeconds);
+    if (!whisper) return captions;
+    if (!captions || whisper.text.length > captions.text.length) return whisper;
+    return captions;
+}
+
 async function ingestVideo(
     channelDbId: string,
-    ytVideoId: string,
+    videoInfo: YouTubeVideo,
     skipLlmProcessing: boolean
-): Promise<{ success?: boolean; skipped?: boolean; failed?: boolean; error?: string }> {
-    console.log(`\n🎬 Processing video: ${ytVideoId}`);
+): Promise<IngestOutcome> {
+    const ytVideoId = videoInfo.id;
+    console.log(`\n🎬 Processing video: ${ytVideoId} — ${videoInfo.title.slice(0, 60)}`);
 
-    const existingRows = await sql<{ id: string; status: string }[]>`
+    const [existing] = await sql<{ id: string; status: string }[]>`
         SELECT id, status FROM videos WHERE youtube_id = ${ytVideoId} LIMIT 1
     `;
-    const existing = existingRows[0];
 
     if (existing?.status === 'completed' && !reingest) {
         console.log(`   ⏭️  Already processed, skipping (use --reingest to re-fetch)`);
         return { skipped: true };
     }
 
-    const videoInfo = await getVideo(ytVideoId);
-    if (!videoInfo) {
-        console.log(`   ❌ Video not found on YouTube`);
-        return { failed: true, error: 'Video not found' };
-    }
-
-    console.log(`   📝 Title: ${videoInfo.title.slice(0, 60)}...`);
-
     // A live/upcoming broadcast has no fixed end, so a Whisper download streams
-    // it in real time and never terminates (the trap that hung this script on a
-    // live stream). Skip until it ends and becomes a normal VOD; a later run
-    // will pick it up. Done *before* the INSERT so we don't leave a dangling
-    // 'processing' row behind.
+    // it in real time and never terminates. Skip until it becomes a normal VOD;
+    // a later run picks it up. Checked before the INSERT so no dangling
+    // 'processing' row is left behind.
     if (videoInfo.liveBroadcastContent === 'live' || videoInfo.liveBroadcastContent === 'upcoming') {
         console.log(`   ⏭️  ${videoInfo.liveBroadcastContent === 'live' ? 'Live' : 'Upcoming'} broadcast — skipping until it ends`);
+        return { skipped: true };
+    }
+
+    const durationSeconds = parseDuration(videoInfo.duration);
+    if (dryRun) {
+        console.log(`   🔍 Would ingest (${Math.round(durationSeconds / 60)} min)`);
         return { skipped: true };
     }
 
     let videoDbId: string;
     if (existing) {
         videoDbId = existing.id;
-        await sql`UPDATE videos SET status = 'processing' WHERE id = ${videoDbId}`;
+        // Refresh the stored metadata while we're here (titles and counts change).
+        await sql`
+            UPDATE videos SET status = 'processing', title = ${videoInfo.title},
+                description = ${videoInfo.description ?? null},
+                duration_seconds = ${durationSeconds}, view_count = ${videoInfo.viewCount ?? null}
+            WHERE id = ${videoDbId}
+        `;
     } else {
         const [row] = await sql<{ id: string }[]>`
             INSERT INTO videos (
@@ -133,7 +164,7 @@ async function ingestVideo(
             ) VALUES (
                 ${channelDbId}, ${videoInfo.id}, ${videoInfo.title},
                 ${videoInfo.description ?? null}, ${videoInfo.publishedAt ?? null},
-                ${parseDuration(videoInfo.duration)}, ${videoInfo.thumbnailUrl ?? null},
+                ${durationSeconds}, ${videoInfo.thumbnailUrl ?? null},
                 ${videoInfo.viewCount ?? null}, 'processing'
             ) RETURNING id
         `;
@@ -141,32 +172,28 @@ async function ingestVideo(
     }
 
     try {
-        console.log(`   📄 Fetching transcript...`);
         await logStep(videoDbId, 'fetch_transcript', 'started');
-
-        let transcriptResult = await fetchTranscript(ytVideoId);
-
-        if (!transcriptResult) {
-            console.log(`   ⚠️  No standard captions found. Attempting Whisper AI fallback...`);
-            transcriptResult = await transcribeWithWhisper(ytVideoId);
-        }
+        const transcriptResult = await getTranscript(videoInfo, durationSeconds);
 
         if (!transcriptResult) {
-            console.log(`   ❌  No transcript available (Captions missing & Whisper failed)`);
+            console.log(`   ❌  No transcript available (captions missing${noWhisper ? '' : ' & Whisper failed'})`);
             await logStep(videoDbId, 'fetch_transcript', 'failed', { error: 'No transcript found' });
             await sql`UPDATE videos SET status = 'failed' WHERE id = ${videoDbId}`;
             return { failed: true, error: 'No transcript' };
         }
 
-        console.log(`   ✅ Got transcript (${transcriptResult.text.length} chars) via ${transcriptResult.source}`);
+        console.log(`   ✅ Got transcript (${transcriptResult.text.length} chars, ${transcriptResult.segments.length} cues) via ${transcriptResult.source}${transcriptResult.incomplete ? ' — still looks partial' : ''}`);
         await logStep(videoDbId, 'fetch_transcript', 'completed', {
             source: transcriptResult.source,
             length: transcriptResult.text.length,
+            segments: transcriptResult.segments.length,
+            incomplete: !!transcriptResult.incomplete,
         });
 
         let cleanedText = transcriptResult.text;
         let summary = '';
         let tags: string[] = [];
+        let llmDone = false;
 
         if (!skipLlmProcessing) {
             console.log(`   🤖 Processing with LLM...`);
@@ -176,6 +203,7 @@ async function ingestVideo(
                 cleanedText = processed.cleanedText;
                 summary = processed.summary;
                 tags = processed.tags;
+                llmDone = true;
                 console.log(`   ✅ LLM processing complete (${tags.length} tags)`);
                 await logStep(videoDbId, 'llm_processing', 'completed', { tags });
             } catch (llmError) {
@@ -186,58 +214,57 @@ async function ingestVideo(
             console.log(`   ⏭️  Skipping LLM processing`);
         }
 
-        // Upsert transcript by unique video_id.
-        await sql`
-            INSERT INTO transcripts (
-                video_id, raw_text, cleaned_text, summary, source, processing_status
-            ) VALUES (
-                ${videoDbId}, ${transcriptResult.text}, ${cleanedText},
-                ${summary || null}, ${transcriptResult.source}, 'completed'
-            )
-            ON CONFLICT (video_id) DO UPDATE SET
-                raw_text          = EXCLUDED.raw_text,
-                cleaned_text      = EXCLUDED.cleaned_text,
-                summary           = EXCLUDED.summary,
-                source            = EXCLUDED.source,
-                processing_status = EXCLUDED.processing_status
-        `;
+        const segmentsJson = sql.json(transcriptResult.segments as unknown as Parameters<typeof sql.json>[0]);
 
-        // Persist timed caption cues for timestamp deep-links + synced transcripts.
-        // generate-embeddings reads these back to produce TIMED chunks (start/end),
-        // so they must land as a real jsonb array — use sql.json(), NOT
-        // `${JSON.stringify(x)}::jsonb`, which double-encodes into a jsonb *string*
-        // that generate-embeddings can't read (Array.isArray fails → untimed chunks).
-        // Wrapped defensively: a no-op if the `segments` column hasn't been added yet.
-        if (transcriptResult.segments?.length) {
-            try {
-                await sql`
-                    UPDATE transcripts
-                    SET segments = ${sql.json(transcriptResult.segments as unknown as Parameters<typeof sql.json>[0])}
-                    WHERE video_id = ${videoDbId}
-                `;
-            } catch {
-                console.log(`   ℹ️  segments column not present yet — skipping timed segments`);
+        // One transaction: a crash never leaves a half-written video behind.
+        await sql.begin(async (tx) => {
+            // Timed cues must land as a real jsonb array: use sql.json(), NOT
+            // `${JSON.stringify(x)}::jsonb`, which double-encodes into a jsonb
+            // *string* that generate-embeddings can't read.
+            await tx`
+                INSERT INTO transcripts (
+                    video_id, raw_text, cleaned_text, summary, source, segments, processing_status
+                ) VALUES (
+                    ${videoDbId}, ${transcriptResult.text}, ${cleanedText},
+                    ${summary || null}, ${transcriptResult.source}, ${segmentsJson}, 'completed'
+                )
+                ON CONFLICT (video_id) DO UPDATE SET
+                    raw_text          = EXCLUDED.raw_text,
+                    -- Without a fresh LLM pass (--skip-llm or a failure), keep the
+                    -- existing cleaned text and summary rather than raw captions.
+                    cleaned_text      = CASE WHEN ${llmDone} THEN EXCLUDED.cleaned_text
+                                             ELSE COALESCE(transcripts.cleaned_text, EXCLUDED.cleaned_text) END,
+                    summary           = CASE WHEN ${llmDone} THEN EXCLUDED.summary
+                                             ELSE transcripts.summary END,
+                    source            = EXCLUDED.source,
+                    segments          = EXCLUDED.segments,
+                    processing_status = EXCLUDED.processing_status
+            `;
+
+            if (existing) {
+                // The transcript changed, so its search chunks and chapters are stale:
+                // generate-embeddings and derive-chapters redo them on their next run.
+                await tx`DELETE FROM transcript_chunks WHERE video_id = ${videoDbId}`;
+                await tx`UPDATE videos SET chapters = NULL WHERE id = ${videoDbId}`;
             }
-        }
 
-        if (tags.length > 0) {
-            for (const tagName of tags) {
-                const [tag] = await sql<{ id: string }[]>`
-                    INSERT INTO tags (name) VALUES (${tagName.toLowerCase()})
+            const names = [...new Set(tags.map((t) => t.toLowerCase().trim()).filter(Boolean))];
+            if (names.length > 0) {
+                const tagRows = await tx<{ id: string }[]>`
+                    INSERT INTO tags (name) SELECT unnest(${names}::text[])
                     ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
                     RETURNING id
                 `;
-                if (tag) {
-                    await sql`
-                        INSERT INTO video_tags (video_id, tag_id)
-                        VALUES (${videoDbId}, ${tag.id})
-                        ON CONFLICT DO NOTHING
-                    `;
-                }
+                await tx`
+                    INSERT INTO video_tags (video_id, tag_id)
+                    SELECT ${videoDbId}, unnest(${tagRows.map((r) => r.id)}::uuid[])
+                    ON CONFLICT DO NOTHING
+                `;
             }
-        }
 
-        await sql`UPDATE videos SET status = 'completed' WHERE id = ${videoDbId}`;
+            await tx`UPDATE videos SET status = 'completed' WHERE id = ${videoDbId}`;
+        });
+
         console.log(`   ✅ Video processing complete!`);
         return { success: true };
 
@@ -247,6 +274,12 @@ async function ingestVideo(
         await sql`UPDATE videos SET status = 'failed' WHERE id = ${videoDbId}`;
         return { failed: true, error: String(error) };
     }
+}
+
+function count(stats: { success: number; skipped: number; failed: number }, r: IngestOutcome) {
+    if (r.success) stats.success++;
+    else if (r.skipped) stats.skipped++;
+    else stats.failed++;
 }
 
 // --- main ------------------------------------------------------------------
@@ -264,10 +297,7 @@ async function main() {
             process.exit(1);
         }
         const channel = await ensureChannel(video.channelId);
-        const result = await ingestVideo(channel.id, videoId, skipLlm);
-        if (result.success) stats.success++;
-        else if (result.skipped) stats.skipped++;
-        else stats.failed++;
+        count(stats, await ingestVideo(channel.id, video, skipLlm));
 
     } else if (channelId) {
         const channel = await ensureChannel(channelId);
@@ -275,35 +305,45 @@ async function main() {
 
         let pageToken: string | undefined;
         let processedCount = 0;
+        let stop = false;
 
         do {
-            const result = await getChannelVideos(channelId, {
-                maxResults: 50,
-                pageToken,
-            });
-
-            console.log(`   Found ${result.videos.length} videos in this batch`);
+            const result = await getChannelVideos(channelId, { maxResults: 50, pageToken });
+            const ids = result.videos.map((v) => v.id);
+            const doneRows = await sql<{ youtube_id: string }[]>`
+                SELECT youtube_id FROM videos WHERE status = 'completed' AND youtube_id = ANY(${ids})
+            `;
+            const done = new Set(doneRows.map((r) => r.youtube_id));
+            // --reingest --untimed: videos that already have timed cues count as done.
+            const timedRows = reingest && untimedOnly ? await sql<{ youtube_id: string }[]>`
+                SELECT v.youtube_id FROM videos v JOIN transcripts t ON t.video_id = v.id
+                WHERE v.youtube_id = ANY(${ids}) AND jsonb_typeof(t.segments) = 'array' AND jsonb_array_length(t.segments) > 0
+            ` : [];
+            const timed = new Set(timedRows.map((r) => r.youtube_id));
+            console.log(`   Found ${result.videos.length} videos in this batch (${done.size} already completed)`);
 
             for (const video of result.videos) {
                 if (limit > 0 && processedCount >= limit) {
                     console.log(`\n⏹️  Reached limit of ${limit} videos`);
+                    stop = true;
                     break;
                 }
-
-                if (!dryRun) {
-                    const ingestResult = await ingestVideo(channel.id, video.id, skipLlm);
-                    if (ingestResult.success) stats.success++;
-                    else if (ingestResult.skipped) stats.skipped++;
-                    else stats.failed++;
-                } else {
-                    console.log(`   Would process: ${video.title.slice(0, 50)}...`);
+                if (done.has(video.id) && (!reingest || timed.has(video.id))) {
+                    stats.skipped++;
+                    continue;
                 }
+                count(stats, await ingestVideo(channel.id, video, skipLlm));
                 processedCount++;
             }
 
+            // Uploads come newest-first: once a whole page is already done, the
+            // older pages are too (barring old failures; use --full to retry those).
+            if (!reingest && !full && done.size === result.videos.length) {
+                console.log(`   ✋ Whole page already ingested — stopping (use --full to scan everything)`);
+                stop = true;
+            }
             pageToken = result.nextPageToken;
-            if (limit > 0 && processedCount >= limit) break;
-        } while (pageToken);
+        } while (pageToken && !stop);
     }
 
     console.log('\n📊 Ingestion Summary:');
