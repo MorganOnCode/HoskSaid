@@ -1,0 +1,13 @@
+[Unit]
+Description=Prepare HoskSaid private summary and chapter drafts on CPU
+[Service]
+Type=oneshot
+WorkingDirectory=%h/hosksaid-ingestion
+UMask=0077
+Nice=18
+MemoryMax=1900M
+MemorySwapMax=0
+CPUQuota=100%
+CPUAffinity=3
+TimeoutStartSec=45min
+ExecStart=/usr/bin/node scripts/archive/prepare-notes.mjs

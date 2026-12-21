@@ -1,3 +1,5 @@
+import { formatCues, readingParagraphs } from "@/lib/reading";
+import { thumbnail, sourceUrl, isSpace } from "@/lib/media";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import type { Metadata } from "next";
@@ -55,19 +57,24 @@ export default async function VideoPage({ params, searchParams }: PageProps) {
     getVideoChunks(video.id),
     getLatestVideos(6).catch(() => []),
   ]);
-  const timed = rawTimed.map((s) => ({ start: s.start, text: decodeEntities(s.text) }));
+  const timed = formatCues(rawTimed, video.transcript_cleaned ? video.transcript_text : null);
 
   // Paragraph fallback when no timed segments exist yet (pre-backfill).
   const paragraphs =
     timed.length === 0 && video.transcript_text
-      ? decodeEntities(video.transcript_text).split(/\n{2,}/).map((p) => p.trim()).filter(Boolean)
+      ? readingParagraphs(video.transcript_text)
       : undefined;
 
   const chapters: Chapter[] = Array.isArray(video.chapters) ? (video.chapters as Chapter[]) : [];
-  const summaryPoints = deriveSummaryPoints(decodeEntities(video.summary), timed);
+  const summaryPoints = deriveSummaryPoints(decodeEntities(video.summary), timed).map((point, index) => {
+    const start = video.summary_starts?.[index];
+    return typeof start === "number" && Number.isInteger(start) && start >= 0
+      ? { ...point, start } : point;
+  });
   const related = latest.filter((v) => v.youtube_id !== video.youtube_id).slice(0, 3);
 
   const metaBits = [
+    video.video_type === "Interview" ? video.channel_name : null,
     video.published_at ? formatDate(video.published_at) : null,
     video.duration_seconds ? formatDuration(video.duration_seconds) : null,
     segCount ? `${segCount} segments` : null,
@@ -86,6 +93,7 @@ export default async function VideoPage({ params, searchParams }: PageProps) {
         <VideoDetailClient
           youtubeId={video.youtube_id}
           startSeconds={startSeconds}
+          anchors={[...chapters.map(c => c.t_seconds), ...summaryPoints.flatMap(p => p.start == null ? [] : [p.start])]}
           segments={timed.length > 0 ? timed : undefined}
           paragraphs={paragraphs}
           transcriptCleaned={video.transcript_cleaned}
@@ -93,6 +101,7 @@ export default async function VideoPage({ params, searchParams }: PageProps) {
         >
           <div className="vhead">
             <h1>{title}</h1>
+            {video.video_type === "Interview" && <p>Guest interview · The transcript includes multiple speakers without speaker labels.</p>}
             <div className="vmeta">
               {metaBits.map((b, i) => (
                 <span key={i}>
@@ -102,7 +111,7 @@ export default async function VideoPage({ params, searchParams }: PageProps) {
               {video.published_at ? <><span className="sep">·</span><span>indexed {formatAgo(video.created_at)}</span></> : null}
             </div>
             <div className="vactions">
-              <a className="btn accent" href={`https://www.youtube.com/watch?v=${video.youtube_id}`} target="_blank" rel="noopener noreferrer">▶ Watch on YouTube</a>
+              <a className="btn accent" href={sourceUrl(video.youtube_id)} target="_blank" rel="noopener noreferrer">{isSpace(video.youtube_id) ? "Open Space on X ↗" : "▶ Watch on YouTube"}</a>
             </div>
           </div>
 
@@ -130,7 +139,8 @@ export default async function VideoPage({ params, searchParams }: PageProps) {
             </div>
           )}
 
-          {chapters.length > 0 ? <ChapterList chapters={chapters} /> : <VideoSummary points={summaryPoints} />}
+          <VideoSummary points={summaryPoints} />
+          <ChapterList chapters={chapters} />
         </VideoDetailClient>
 
         {related.length > 0 && (
@@ -140,7 +150,7 @@ export default async function VideoPage({ params, searchParams }: PageProps) {
               <Link className="vid-row" key={m.youtube_id} href={`/video/${m.youtube_id}`}>
                 <div className="thumb">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={`https://i.ytimg.com/vi/${m.youtube_id}/mqdefault.jpg`} alt="" loading="lazy" />
+                  <img src={thumbnail(m.youtube_id, "mqdefault")} alt="" loading="lazy" />
                   <span className="dur">{formatDuration(m.duration_seconds)}</span>
                 </div>
                 <div>

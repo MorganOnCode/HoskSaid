@@ -1,0 +1,8 @@
+[Unit]
+Description=Find Charles Hoskinson Space links on X
+[Service]
+Type=oneshot
+UMask=0077
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/hosksaid-ingestion/scripts/archive/x-discovery.py
+TimeoutStartSec=8min

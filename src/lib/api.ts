@@ -2,6 +2,7 @@
  * Shared, contract-shaped data accessors for the REST API and MCP tools.
  * Server-only. Builds the handoff `video` / `segment` / `topic` atoms.
  */
+import { thumbnail, sourceUrl, isSpace } from "./media";
 import { sql } from "./db";
 import { formatTimecode, isoDate } from "./format";
 import { getTopicsWithCounts } from "./browse";
@@ -99,7 +100,7 @@ export async function getVideoApi(youtubeId: string): Promise<ApiVideo | null> {
     view_count: v.view_count,
     cite_count: v.cite_count,
     topics: v.topics ?? [],
-    source_url: `https://www.youtube.com/watch?v=${v.youtube_id}`,
+    source_url: sourceUrl(v.youtube_id),
     thumbnail_url: v.thumbnail_url,
     chapters: Array.isArray(v.chapters) ? v.chapters : [],
   };
@@ -116,6 +117,21 @@ export async function getTranscriptApi(
     SELECT id, content, start_time, end_time FROM transcript_chunks WHERE video_id = ${v.id}
     ORDER BY start_time ASC NULLS LAST, id
   `;
+  if(format==="text" || (format==="vtt" && (!rows.length || rows.some(r=>r.start_time==null)))) {
+    const [transcript]=await sql`select raw_text,cleaned_text,segments from transcripts where video_id=${v.id}`;
+    if(format==="text" && transcript){
+      const raw=transcript.raw_text||"";
+      const cleaned=transcript.cleaned_text||"";
+      const full=cleaned.length>=raw.length*.8?cleaned:raw;
+      if(full)return {video_id:youtubeId,format,content:decodeEntities(full)};
+    }
+    if(format==="vtt" && Array.isArray(transcript?.segments) && transcript.segments.length){
+      rows.length=0;
+      for(const cue of transcript.segments){
+        rows.push({id:"",content:cue.text,start_time:Math.floor(cue.offset/1000),end_time:Math.ceil((cue.offset+cue.duration)/1000)});
+      }
+    }
+  }
   for (const r of rows) r.content = decodeEntities(r.content);
   if (format === "text") {
     return { video_id: youtubeId, format, content: rows.map((r) => r.content).join("\n\n") };
@@ -195,8 +211,8 @@ export async function listVideosApi(opts: {
     view_count: r.view_count,
     cite_count: r.cite_count,
     topics: [],
-    source_url: `https://www.youtube.com/watch?v=${r.youtube_id}`,
-    thumbnail_url: `https://i.ytimg.com/vi/${r.youtube_id}/mqdefault.jpg`,
+    source_url: sourceUrl(r.youtube_id),
+    thumbnail_url: isSpace(r.youtube_id) ? BASE + "/space.svg" : thumbnail(r.youtube_id),
     chapters: [],
   }));
   const nextOffset = offset + limit;

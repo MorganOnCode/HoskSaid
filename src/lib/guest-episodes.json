@@ -1,0 +1,41 @@
+{
+  "_DZgdAUGXug": {
+    "channel": "UCkoujZQZatbqy4KGcgjpVxQ", "host": "Shawn Ryan Show",
+    "fullEpisode": true, "seconds": 18210, "titleMarker": "SRS #215",
+    "evidence": "https://www.youtube.com/watch?v=_DZgdAUGXug",
+    "checks": [
+      {"at": 2182, "terms": ["quantum", "cryptography"]},
+      {"at": 9235, "terms": ["ethereum", "vitalik"]},
+      {"at": 14023, "terms": ["wolf", "wolves", "colossal"]},
+      {"at": 17599, "terms": ["journal", "journaling", "notebook", "notes"]}
+    ]
+  },
+  "s6sCx60z36U": {
+    "channel": "UCjemQfjaXAzA-95RKoy9n_g", "host": "Discover Crypto (BitBoy Crypto)",
+    "fullEpisode": false, "seconds": 1263, "titleMarker": "Explosive LONG TERM PLAN",
+    "evidence": "https://forum.cardano.org/t/charles-habla-acerca-de-djed-bitboy-crypto-18-jun-2022/105492",
+    "checks": []
+  },
+  "FKh8hjJNhWc": {
+    "channel": "UCSHZKyawb77ixDdsGog4iWA", "host": "Lex Fridman",
+    "fullEpisode": true, "seconds": 17871, "titleMarker": "Lex Fridman Podcast #192",
+    "evidence": "https://lexfridman.com/charles-hoskinson/",
+    "checks": [
+      {"at": 2139, "terms": ["haskell", "functional"]},
+      {"at": 7165, "terms": ["chainlink", "oracle", "oracles"]},
+      {"at": 11637, "terms": ["polkadot", "gavin"]},
+      {"at": 16497, "terms": ["games", "game", "gaming"]}
+    ]
+  },
+  "QsIXBrHWqvM": {
+    "channel": "UCbLhGKVY-bJPcawebgtNfbw", "host": "Altcoin Daily",
+    "fullEpisode": true, "seconds": 5118, "titleMarker": "Full Interview",
+    "evidence": "https://www.youtube.com/watch?v=QsIXBrHWqvM",
+    "checks": [
+      {"at": 389, "terms": ["solana", "sol"]},
+      {"at": 739, "terms": ["trump", "biden"]},
+      {"at": 1881, "terms": ["bitcoin", "ecosystem"]},
+      {"at": 3667, "terms": ["midnight", "airdrop"]}
+    ]
+  }
+}

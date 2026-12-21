@@ -123,3 +123,7 @@
 .prose a{text-decoration:underline;}
 .prose code{font-family:var(--font-mono);font-size:.88em;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 5px;}
 .lib-grid > *, .topic-grid > *, .feature > *, .tllayout > *{min-width:0;}
+.source-label,.guest-host{font:500 11px var(--font-mono);letter-spacing:.06em;color:var(--ink-3)}
+.source-label{margin-right:4px}
+.guest-host{color:var(--accent-text);margin-bottom:6px}
+@media(max-width:540px){.source-label{width:100%}.source-filter{gap:5px}.source-filter .pill{font-size:12px;padding:8px 9px}}

@@ -1,0 +1,12 @@
+[Unit]
+Description=HoskSaid private archive dashboard over SSH
+[Service]
+WorkingDirectory=%h/hosksaid-ingestion
+ExecStart=%h/.local/share/hosk-minilm/env/bin/python scripts/archive/dashboard.py
+Restart=on-failure
+RestartSec=10
+MemoryMax=180M
+UMask=0077
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target

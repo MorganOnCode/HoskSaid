@@ -1,5 +1,6 @@
 "use client";
 
+import { thumbnail } from "@/lib/media";
 import Link from "next/link";
 import { formatDate } from "@/lib/format";
 import type { AskSource } from "@/lib/ask-types";
@@ -16,7 +17,7 @@ export function SourceCard({
   onEnter?: () => void;
   onLeave?: () => void;
 }) {
-  const thumb = `https://i.ytimg.com/vi/${source.video_id}/mqdefault.jpg`;
+  const thumb = thumbnail(source.video_id, "mqdefault");
   const dateLabel = source.date ? formatDate(source.date) : "";
   return (
     <Link

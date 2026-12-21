@@ -1,0 +1,7 @@
+[Unit]
+Description=Reconcile the HoskSaid local index hourly
+[Timer]
+OnCalendar=*-*-* *:20:00
+Persistent=true
+[Install]
+WantedBy=timers.target

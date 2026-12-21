@@ -1,3 +1,4 @@
+import { thumbnail } from "@/lib/media";
 import Link from "next/link";
 import "./home.css";
 import { AskProvider } from "@/components/ask/AskProvider";
@@ -49,7 +50,7 @@ export default async function HomePage() {
               <Link className="hm-frame" href={`/video/${hero.youtube_id}`}>
                 {/* The latest video's own YouTube thumbnail (hqdefault is 4:3 letterboxed; a 16:9 cover crop removes the bars). */}
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={`https://i.ytimg.com/vi/${hero.youtube_id}/hqdefault.jpg`} alt="" width={480} height={270} fetchPriority="high" />
+                <img src={thumbnail(hero.youtube_id, "hqdefault")} alt="" width={480} height={270} fetchPriority="high" />
                 <span className="hm-tag"><span className="dot" />LATEST VIDEO</span>
                 <span className="hm-cap">
                   <span className="t">{decodeEntities(hero.title)}</span>
@@ -78,7 +79,7 @@ export default async function HomePage() {
               <Link className="vid-row" key={v.youtube_id} href={`/video/${v.youtube_id}`}>
                 <div className="thumb">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={`https://i.ytimg.com/vi/${v.youtube_id}/mqdefault.jpg`} alt="" loading="lazy" />
+                  <img src={thumbnail(v.youtube_id, "mqdefault")} alt="" loading="lazy" />
                   <span className="dur">{formatDuration(v.duration_seconds)}</span>
                 </div>
                 <div>

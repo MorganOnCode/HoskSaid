@@ -1,6 +1,8 @@
 "use client";
 
+import { sourceUrl, isSpace } from "@/lib/media";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { groupCues } from "@/lib/reading";
 import { formatTimecode } from "@/lib/format";
 
 /** Lets components inside the video page (chapters, summary) drive + follow the player. */
@@ -81,6 +83,7 @@ export function VideoDetailClient({
   youtubeId,
   startSeconds = 0,
   segments,
+  anchors,
   paragraphs,
   transcriptCleaned = false,
   initialQuery = "",
@@ -89,6 +92,7 @@ export function VideoDetailClient({
   youtubeId: string;
   startSeconds?: number;
   segments?: TimedSeg[];
+  anchors?: number[];
   paragraphs?: string[];
   /** Only label the transcript "AI-cleaned" when it really was. */
   transcriptCleaned?: boolean;
@@ -104,6 +108,7 @@ export function VideoDetailClient({
   const segRefs = useRef<(HTMLElement | null)[]>([]);
 
   useEffect(() => {
+    if (isSpace(youtubeId)) return;
     let cancelled = false;
     let poll: ReturnType<typeof setInterval> | undefined;
     loadYT().then((YT) => {
@@ -136,7 +141,8 @@ export function VideoDetailClient({
     setCurrentTime(s);
   }, []);
 
-  const timed = segments && segments.length > 0 ? segments : null;
+  const [lines, setLines] = useState(false);
+  const timed = useMemo(() => segments?.length ? (lines ? segments : groupCues(segments, new Set([startSeconds, ...(anchors ?? [])]))) : null, [segments, lines, startSeconds, anchors]);
   const items: { text: string; start?: number }[] = useMemo(
     () => (timed ? timed.map((s) => ({ text: s.text, start: s.start })) : (paragraphs ?? []).map((p) => ({ text: p }))),
     [timed, paragraphs]
@@ -159,7 +165,7 @@ export function VideoDetailClient({
         list.scrollTo({ top: top - 16, behavior: "smooth" });
       }
     }
-  }, [activeIdx]);
+  }, [activeIdx, lines, q]);
 
   const needle = q.trim().toLowerCase();
   const visible = (text: string) => !needle || text.toLowerCase().includes(needle);
@@ -171,17 +177,23 @@ export function VideoDetailClient({
     <PlayerContext.Provider value={ctx}>
       <div className="vlayout">
         <div className="vmain">
-          <div className="player">
+          {isSpace(youtubeId) ? (
+            <p role="note">X Space · Multiple speakers. Timestamps navigate the transcript. Open X for available audio.</p>
+          ) : <div className="player">
             <div className="stage"><div ref={mountRef} /></div>
-          </div>
+          </div>}
           {children}
         </div>
 
         <aside className="tx">
           <div className="tx-hd">
             <span className="t">Transcript</span>
-            <span className="m">{timed ? `${items.length} lines` : items.length ? (transcriptCleaned ? "AI-cleaned · untimed" : "Machine transcript · untimed") : "processing"}</span>
+            <span className="m">{timed ? `${items.length} ${lines ? "lines" : "passages"}` : items.length ? (transcriptCleaned ? "AI-cleaned · untimed" : "Machine transcript · untimed") : "processing"}</span>
           </div>
+          {timed && <div className="tx-mode" role="group" aria-label="Transcript layout">
+            <button type="button" aria-pressed={!lines} onClick={() => setLines(false)}>Paragraphs</button>
+            <button type="button" aria-pressed={lines} onClick={() => setLines(true)}>Timed lines</button>
+          </div>}
           <div className="tx-search">
             <span className="ic">⌕</span>
             <input
@@ -219,7 +231,7 @@ export function VideoDetailClient({
           </div>
           <div className="tx-foot">
             <span>{needle ? `${matchCount} match${matchCount === 1 ? "" : "es"}` : "MACHINE-GENERATED"}</span>
-            <a href={`https://www.youtube.com/watch?v=${youtubeId}`} target="_blank" rel="noopener noreferrer">SOURCE ↗</a>
+            <a href={sourceUrl(youtubeId)} target="_blank" rel="noopener noreferrer">SOURCE ↗</a>
           </div>
         </aside>
       </div>

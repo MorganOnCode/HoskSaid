@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh local HoskSaid semantic search
+[Service]
+Type=oneshot
+WorkingDirectory=%h/hosksaid-ingestion
+UMask=0077
+Nice=15
+MemoryMax=650M
+CPUQuota=150%
+TimeoutStartSec=4h
+ExecStart=%h/hosksaid-ingestion/scripts/archive/local build

@@ -7,7 +7,7 @@ import { usePlayer } from "./VideoDetailClient";
 /**
  * "Key takeaways" — AI summary bullets. Bullets anchored to a transcript moment
  * are buttons that seek the player; unanchored bullets render as plain text.
- * Shown on the video page when no chapters have been derived yet.
+ * Shown alongside any chapter list.
  */
 export function VideoSummary({ points }: { points: SummaryPoint[] }) {
   const { seek } = usePlayer();

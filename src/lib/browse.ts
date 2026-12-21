@@ -30,7 +30,7 @@ export interface ArchiveStats {
   searchable_videos: number;
 }
 
-export const VIDEO_TYPES = ["AMA", "Whiteboard", "Fireside", "Keynote", "Interview"] as const;
+export const VIDEO_TYPES = ["AMA", "Whiteboard", "Fireside", "Keynote", "Interview", "X Space"] as const;
 
 /** Catalogue changes at most a few times a day; browse data is cached briefly. */
 const BROWSE_TTL = () => publicDataTtlMs(120_000);
@@ -143,10 +143,18 @@ export async function getVideoChunks(
   const timed = rows
     .filter((r) => r.start_time != null)
     .map((r) => ({ start: r.start_time as number, text: r.content }));
+  // Retrieval chunks may overlap. Prefer the actual caption or Whisper timeline.
+  const [transcript] = await sql`select segments from transcripts where video_id=${videoInternalId}`;
+  const cues = transcript?.segments;
+  if (Array.isArray(cues) && cues.length && cues.every(c => c && Number.isFinite(c.offset) && typeof c.text === "string")) {
+    return { timed: cues.map(c => ({ start: Math.floor(c.offset / 1000), text: c.text })), count: rows.length };
+  }
+  if (timed.length !== rows.length) return { timed: [], count: rows.length };
   return { timed, count: rows.length };
 }
 
 export interface LibraryCard extends VideoCard {
+  channel_name: string | null;
   cite_count: number;
   tags: string[];
   /** Where a keyword search matched (only set when `q` is given). */
@@ -164,10 +172,21 @@ export const MAX_LIBRARY_QUERY = 200;
  * search over the GIN-indexed cleaned transcript), so it also reaches videos
  * that have no embedded chunks and are invisible to Ask.
  */
+export type LibrarySource = "youtube" | "x";
+export async function getSourceCounts() {
+  const [counts] = await sql<{youtube: number; x: number}[]>`
+    SELECT count(*) FILTER (WHERE youtube_id !~ '^xs-[A-Za-z0-9]{13,14}$')::int AS youtube,
+           count(*) FILTER (WHERE youtube_id ~ '^xs-[A-Za-z0-9]{13,14}$')::int AS x
+    FROM videos WHERE status='completed'`;
+  return counts;
+}
+
 export async function getLibraryVideos(opts: {
+  source?: LibrarySource;
   type?: string;
   topic?: string; // slug
   q?: string;
+  rankedIds?: string[];
   sort?: LibrarySort;
   limit?: number;
   offset?: number;
@@ -175,7 +194,7 @@ export async function getLibraryVideos(opts: {
   const { type, topic, sort = "recent", limit = 24, offset = 0 } = opts;
   const q = opts.q?.trim().slice(0, MAX_LIBRARY_QUERY) || null;
   const like = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
-  const order =
+  const order = opts.rankedIds ? sql`array_position(${opts.rankedIds}::text[], v.youtube_id::text)` :
     sort === "cited" ? sql`cite_count DESC, v.published_at DESC NULLS LAST`
     : sort === "viewed" ? sql`v.view_count DESC NULLS LAST`
     : sort === "longest" ? sql`v.duration_seconds DESC NULLS LAST`
@@ -191,14 +210,14 @@ export async function getLibraryVideos(opts: {
       SELECT t.video_id FROM transcripts t
       WHERE ${q ? sql`t.search_tsv @@ websearch_to_tsquery('english', ${q})` : sql`false`}
     )
-    SELECT v.youtube_id, v.title, v.video_type, v.duration_seconds, v.published_at, v.view_count,
+    SELECT v.youtube_id, v.title, v.video_type, v.duration_seconds, v.published_at, v.view_count, ch.name AS channel_name,
       (SELECT count(*)::int FROM transcript_chunks tc WHERE tc.video_id = v.id) AS segment_count,
       COALESCE(ci.c, 0)::int AS cite_count,
       COALESCE((SELECT array_agg(name) FROM (
          SELECT tg.name FROM video_tags vtx JOIN tags tg ON tg.id = vtx.tag_id
          WHERE vtx.video_id = v.id ORDER BY tg.name LIMIT 3) x), '{}') AS tags,
       ${like
-        ? sql`CASE WHEN v.title ILIKE ${like} THEN 'title'
+        ? sql`CASE WHEN v.title ILIKE ${like} OR ch.name ILIKE ${like} THEN 'title'
                    WHEN EXISTS (SELECT 1 FROM video_tags vt2 JOIN tags tg2 ON tg2.id = vt2.tag_id WHERE vt2.video_id = v.id AND tg2.name ILIKE ${like}) THEN 'tag'
                    ELSE 'transcript' END`
         : sql`NULL`} AS matched_in,
@@ -206,11 +225,15 @@ export async function getLibraryVideos(opts: {
       count(*) OVER()::int AS total
     FROM videos v
     LEFT JOIN cites ci ON ci.youtube_id = v.youtube_id
+    LEFT JOIN channels ch ON ch.id = v.channel_id
     WHERE v.status = 'completed'
+      ${opts.rankedIds ? sql`AND v.youtube_id = ANY(${opts.rankedIds}::text[])` : sql``}
+      ${opts.source === "x" ? sql`AND v.youtube_id ~ '^xs-[A-Za-z0-9]{13,14}$'`
+         : opts.source === "youtube" ? sql`AND v.youtube_id !~ '^xs-[A-Za-z0-9]{13,14}$'` : sql``}
       ${type ? sql`AND v.video_type = ${type}` : sql``}
       ${topic ? sql`AND EXISTS (SELECT 1 FROM video_topics vt JOIN topics t ON t.id = vt.topic_id WHERE vt.video_id = v.id AND t.slug = ${topic})` : sql``}
       ${like
-        ? sql`AND (v.title ILIKE ${like}
+        ? sql`AND (v.title ILIKE ${like} OR ch.name ILIKE ${like}
                    OR EXISTS (SELECT 1 FROM video_tags vt2 JOIN tags tg2 ON tg2.id = vt2.tag_id WHERE vt2.video_id = v.id AND tg2.name ILIKE ${like})
                    OR v.id IN (SELECT video_id FROM fts))`
         : sql``}
