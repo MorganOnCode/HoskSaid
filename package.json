@@ -16,7 +16,6 @@
     "classify-video-type": "tsx src/scripts/classify-video-type.ts",
     "test-transcript": "tsx src/scripts/test-transcript.ts",
     "pipeline": "npm run ingest -- --channel=${DEFAULT_CHANNEL_ID:-UCiJiqEvUZxT6isIaXK7RXTg} && npm run generate-embeddings",
-    "db:init": "tsx scripts/init-db.ts",
     "db:migrate-from-supabase": "bash scripts/migrate-from-supabase.sh"
   },
   "dependencies": {
