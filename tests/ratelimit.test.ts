@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { NextRequest } from "next/server";
-import { checkRate, rateLimited } from "../src/lib/ratelimit";
+import { checkRate, clientIdentity, rateLimited } from "../src/lib/ratelimit";
 
 let now = Date.now();
 const originalKeys = process.env.HOSK_API_KEYS;
@@ -99,13 +99,24 @@ test("identity cap rejects new arrivals without resetting active limits, and idl
   const active = request({ "cf-connecting-ip": "192.0.2.1" });
   for (let i = 0; i < 120; i++) assert.equal(checkRate(active).ok, true);
   for (let i = 1; i < 10_000; i++) {
-    assert.equal(checkRate(request({ "cf-connecting-ip": `2001:db8::${i.toString(16)}` })).ok, true);
+    assert.equal(checkRate(request({ "cf-connecting-ip": `2001:db8:0:${i.toString(16)}::1` })).ok, true);
   }
   const newcomer = request({ "cf-connecting-ip": "198.51.100.1" });
   assert.equal(checkRate(newcomer).status, 429);
   assert.equal(checkRate(active).status, 429);
   // Existing identities can still use their own remaining allowance.
-  assert.equal(checkRate(request({ "cf-connecting-ip": "2001:db8::1" })).ok, true);
+  assert.equal(checkRate(request({ "cf-connecting-ip": "2001:db8:0:1::1" })).ok, true);
   now += 5 * 60_000;
   assert.equal(checkRate(newcomer).ok, true);
+});
+
+test("one IPv6 network is one client, however its addresses are written", () => {
+  for (let i = 0; i < 120; i++) {
+    assert.equal(checkRate(request({ "cf-connecting-ip": `2001:db8:1:2:${i.toString(16)}::${i.toString(16)}` })).ok, true);
+  }
+  for (const ip of ["2001:db8:1:2::", "2001:0DB8:0001:0002:ffff:ffff:ffff:ffff", "2001:db8:1:2::192.0.2.9"]) {
+    assert.equal(checkRate(request({ "cf-connecting-ip": ip })).status, 429, ip);
+  }
+  assert.equal(checkRate(request({ "cf-connecting-ip": "2001:db8:1:3::1" })).ok, true);
+  assert.equal(clientIdentity(request({ "cf-connecting-ip": "::ffff:192.0.2.7" })), "ip:192.0.2.7");
 });
