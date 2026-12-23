@@ -9,7 +9,8 @@ import { startFakeOpenAI, type FakeOpenAI } from "./helpers/fake-openai";
 import { fakeYouTube, type FakeVideo } from "./helpers/fake-youtube";
 
 const DAY = 86_400_000;
-const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+/** Whole seconds, like YouTube's own timestamps. */
+const ago = (days: number) => new Date(Math.floor((Date.now() - days * DAY) / 1000) * 1000).toISOString();
 
 describe("ingestion", { skip: SKIP_DB }, () => {
   let db: TestDb;
