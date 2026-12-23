@@ -7,7 +7,7 @@ import { formatTimecode, isoDate } from "./format";
 import { getTopicsWithCounts } from "./browse";
 import { retrieveChunks } from "./retrieval";
 import { decodeEntities } from "./text";
-import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, clampInt } from "./limits";
+import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, clampInt, isYoutubeId } from "./limits";
 
 const BASE = process.env.PUBLIC_BASE_URL || "https://thehosksaid.com";
 
@@ -73,6 +73,7 @@ export async function searchSegments(
 
 /** The handoff `video` atom (GET /api/videos/{id}, get_video tool). */
 export async function getVideoApi(youtubeId: string): Promise<ApiVideo | null> {
+  if (!isYoutubeId(youtubeId)) return null;
   const [v] = await sql<{
     id: string; youtube_id: string; title: string; video_type: string | null;
     published_at: string | null; duration_seconds: number | null; view_count: number | null;
@@ -138,10 +139,13 @@ export async function getTranscriptApi(
   };
 }
 
+const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /** A single segment + its neighbours + deep link (get_segment tool). */
 export async function getSegmentApi(segmentId: string): Promise<{
   segment: ApiSegment; prev: ApiSegment | null; next: ApiSegment | null;
 } | null> {
+  if (!UUID_RE.test(segmentId)) return null;
   const [c] = await sql<{ id: string; video_id: string; content: string; start_time: number | null; end_time: number | null }[]>`
     SELECT id, video_id, content, start_time, end_time FROM transcript_chunks WHERE id = ${segmentId} LIMIT 1
   `;

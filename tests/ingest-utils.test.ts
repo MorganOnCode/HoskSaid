@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { batches, decodeEntities, looksIncomplete, mapLimit, splitForCleaning } from "../src/lib/ingest-utils";
+import { parseDuration } from "../src/lib/youtube";
 
 test("decodeEntities undoes double-encoded caption entities", () => {
   assert.equal(decodeEntities("I can&amp;#39;t &amp;quot;wait&amp;quot; &lt;3"), `I can't "wait" <3`);
@@ -51,4 +52,14 @@ test("mapLimit keeps order and caps concurrency", async () => {
 
 test("batches splits evenly with a remainder", () => {
   assert.deepEqual(batches([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+});
+
+test("an impossible character reference is left as text instead of aborting the transcript", () => {
+  assert.equal(decodeEntities("a &#99999999; b &#xFFFFFF; c &#39;"), "a &#99999999; b &#xFFFFFF; c '");
+});
+
+test("parseDuration counts days, which YouTube uses from 24 hours up", () => {
+  assert.equal(parseDuration("PT2H14M8S"), 8048);
+  assert.equal(parseDuration("P1DT2H3S"), 93603);
+  assert.equal(parseDuration("P0D"), 0);
 });

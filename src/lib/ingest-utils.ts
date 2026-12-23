@@ -3,23 +3,8 @@
  * they can be unit-tested: tests/ingest-utils.test.ts.
  */
 
-/** Decode the HTML entities YouTube caption feeds leave in text (incl. double-encoded ones). */
-export function decodeEntities(text: string): string {
-    let out = text;
-    // Two passes undo double encoding such as `&amp;#39;`.
-    for (let i = 0; i < 2; i++) {
-        out = out
-            .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-            .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
-            .replace(/&quot;/g, '"')
-            .replace(/&apos;/g, "'")
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
-            .replace(/&nbsp;/g, ' ')
-            .replace(/&amp;/g, '&');
-    }
-    return out;
-}
+/** One decoder for ingestion and display. */
+export { decodeEntities } from './text';
 
 /**
  * Split text into pieces of at most `max` characters without losing any of it.

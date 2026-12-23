@@ -119,6 +119,8 @@ npm run generate-embeddings -- --upgrade-untimed
 - A re-ingest deletes that video's old chunks and chapters in the same
   transaction; `--upgrade-untimed` re-embeds any video whose chunks are untimed
   but now has timed cues, one video per transaction, so Ask keeps working.
+- A published video stays published throughout. If YouTube returns nothing, or
+  only a partial transcript shorter than the stored one, the video is left as it was.
 - Run it in batches of ~50 across sessions to stay clear of YouTube's limits.
 
 Verify: `psql "$DATABASE_URL" -c "SELECT count(*) FILTER (WHERE start_time IS NOT NULL) AS timed, count(*) FROM transcript_chunks;"`
@@ -147,7 +149,6 @@ Dockerfile                       # multi-stage Next standalone (+ yt-dlp/ffmpeg)
 docker/init-db.sql               # schema + pgvector + match_transcript_chunks
 .env.example                     # template; copy to .env
 src/lib/db.ts                    # Postgres adapter (replaced src/lib/supabase.ts)
-src/lib/search-server.ts         # semantic/tag/hybrid search on db.ts
 src/scripts/{ingest,enrich,generate-embeddings}.ts  # rewritten for Postgres
 src/app/api/cron/ingest/route.ts # manual trigger (also IP-blocked on VPS)
 scripts/migrate-via-supabase-js.ts # Supabase → local migration (PostgREST)

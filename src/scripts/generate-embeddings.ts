@@ -66,6 +66,7 @@ function splitText(text: string): Chunk[] {
             if (boundary > CHUNK_SIZE * 0.8) end = start + boundary + 1;
         }
         chunks.push({ text: normalized.slice(start, end).trim(), start: null, end: null });
+        if (end >= normalized.length) break; // the rest would only repeat this chunk's overlap
         start = end - CHUNK_OVERLAP;
     }
     return chunks;

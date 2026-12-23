@@ -83,11 +83,11 @@ When a cap is reached, Ask, search and MCP return `503 site_budget_exhausted` wi
 
 When one client's allowance is spent, that client gets `429 client_quota_exhausted` (same `budget` and `Retry-After` fields) and no paid call is made; other clients are unaffected. The client defaults are development values chosen well below the site caps. Production values are an activation decision for the operator.
 
-A client is the rate limiter's identity: an allow-listed API key, otherwise the `CF-Connecting-IP` address when `TRUST_CLOUDFLARE_IP=true`. Limits of this identity:
+A client is the rate limiter's identity: an allow-listed API key, otherwise the `CF-Connecting-IP` address (its /64 network for IPv6) when `TRUST_CLOUDFLARE_IP=true`. Limits of this identity:
 
 - **Shared IPs:** everyone behind one address (an office, a carrier NAT, a VPN exit) shares one allowance.
 - **No trusted IP:** without `TRUST_CLOUDFLARE_IP=true`, every anonymous visitor is the single client `anon`, so the anonymous per-client allowance becomes the whole anonymous allowance. Raise the client caps or enable the trusted header before relying on this.
-- **Distributed clients:** someone using many addresses gets one allowance per address. The site cap still bounds the total.
+- **Distributed clients:** someone using many IPv4 addresses or IPv6 /64 networks gets one allowance for each. The site cap still bounds the total.
 
 `client_usage_daily` stores `(day, client, kind, calls)`. `client` is an HMAC-SHA256 of the UTC day and the identity under `CLIENT_QUOTA_SECRET`; the raw IP or API key is never written, and the value changes every day. Rows from earlier days are deleted by the application on the first reservation of each new UTC day, so the live table holds at most the current day (plus the previous day until the next paid call); database backups taken meanwhile still contain those rows.
 

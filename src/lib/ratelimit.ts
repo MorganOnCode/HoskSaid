@@ -52,9 +52,24 @@ function clientIp(req: NextRequest): string {
   // X-Forwarded-For. Direct/unidentified clients share a conservative bucket.
   if (process.env.TRUST_CLOUDFLARE_IP === "true") {
     const ip = req.headers.get("cf-connecting-ip")?.trim();
-    if (ip && isIP(ip)) return ip;
+    if (ip && isIP(ip)) return ipIdentity(ip);
   }
   return "anon";
+}
+
+/**
+ * IPv6 networks hand each customer at least a /64, so the /64 is the client;
+ * IPv4-mapped addresses count as their IPv4 address.
+ */
+function ipIdentity(ip: string): string {
+  if (isIP(ip) !== 6) return ip;
+  const canonical = new URL(`http://[${ip.split("%")[0]}]`).hostname.slice(1, -1); // hex groups, "::" compressed
+  const [head, tail] = canonical.split("::").map((s) => (s ? s.split(":") : []));
+  const g = tail ? [...head, ...Array<string>(8 - head.length - tail.length).fill("0"), ...tail] : head;
+  if (g.slice(0, 6).join(":") === "0:0:0:0:0:ffff") {
+    return g.slice(6).flatMap((h) => [parseInt(h, 16) >> 8, parseInt(h, 16) & 255]).join(".");
+  }
+  return `${g.slice(0, 4).join(":")}::/64`;
 }
 
 /** Valid keys come from HOSK_API_KEYS (comma-separated). Empty ⇒ no valid keys. */

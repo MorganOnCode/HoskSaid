@@ -125,8 +125,15 @@ async function ingestVideo(
     const [existing] = await sql<{ id: string; status: string }[]>`
         SELECT id, status FROM videos WHERE youtube_id = ${ytVideoId} LIMIT 1
     `;
+    // A --reingest of a published video keeps it published until the new
+    // transcript is in, and for good if there is none: the site hides every
+    // video that is not 'completed'.
+    const published = existing?.status === 'completed';
+    const markFailed = async (id: string) => {
+        if (!published) await sql`UPDATE videos SET status = 'failed' WHERE id = ${id}`;
+    };
 
-    if (existing?.status === 'completed' && !reingest) {
+    if (published && !reingest) {
         console.log(`   ⏭️  Already processed, skipping (use --reingest to re-fetch)`);
         return { skipped: true };
     }
@@ -151,7 +158,7 @@ async function ingestVideo(
         videoDbId = existing.id;
         // Refresh the stored metadata while we're here (titles and counts change).
         await sql`
-            UPDATE videos SET status = 'processing', title = ${videoInfo.title},
+            UPDATE videos SET status = ${published ? 'completed' : 'processing'}, title = ${videoInfo.title},
                 description = ${videoInfo.description ?? null},
                 duration_seconds = ${durationSeconds}, view_count = ${videoInfo.viewCount ?? null}
             WHERE id = ${videoDbId}
@@ -178,8 +185,19 @@ async function ingestVideo(
         if (!transcriptResult) {
             console.log(`   ❌  No transcript available (captions missing${noWhisper ? '' : ' & Whisper failed'})`);
             await logStep(videoDbId, 'fetch_transcript', 'failed', { error: 'No transcript found' });
-            await sql`UPDATE videos SET status = 'failed' WHERE id = ${videoDbId}`;
+            await markFailed(videoDbId);
             return { failed: true, error: 'No transcript' };
+        }
+
+        if (published && transcriptResult.incomplete) {
+            const [old] = await sql<{ chars: number }[]>`
+                SELECT length(raw_text) AS chars FROM transcripts WHERE video_id = ${videoDbId}
+            `;
+            if (old?.chars > transcriptResult.text.length) {
+                console.log(`   ⏭️  Only a partial transcript came back; keeping the longer one already stored`);
+                await logStep(videoDbId, 'fetch_transcript', 'skipped', { reason: 'partial', length: transcriptResult.text.length, kept: old.chars });
+                return { skipped: true };
+            }
         }
 
         console.log(`   ✅ Got transcript (${transcriptResult.text.length} chars, ${transcriptResult.segments.length} cues) via ${transcriptResult.source}${transcriptResult.incomplete ? ' — still looks partial' : ''}`);
@@ -271,7 +289,7 @@ async function ingestVideo(
     } catch (error) {
         console.error(`   ❌ Error processing video:`, error);
         await logStep(videoDbId, 'error', 'failed', { error: String(error) });
-        await sql`UPDATE videos SET status = 'failed' WHERE id = ${videoDbId}`;
+        await markFailed(videoDbId);
         return { failed: true, error: String(error) };
     }
 }

@@ -49,7 +49,7 @@ export async function GET(request: NextRequest) {
 
         const latestVideoRows = await sql<{ published_at: string | null }[]>`
             SELECT published_at FROM videos
-            WHERE published_at IS NOT NULL
+            WHERE published_at IS NOT NULL AND status = 'completed'
             ORDER BY published_at DESC
             LIMIT 1
         `;
@@ -81,6 +81,13 @@ export async function GET(request: NextRequest) {
         }
 
         for (const ytVideo of videos) {
+            // Captions of a broadcast in progress are partial, and a video
+            // stored as completed is never fetched again. Wait for the VOD.
+            if (ytVideo.liveBroadcastContent === 'live' || ytVideo.liveBroadcastContent === 'upcoming') {
+                results.skipped++;
+                continue;
+            }
+            const durationSeconds = parseDuration(ytVideo.duration);
             try {
                 const existingRows = await sql<{ id: string; status: string }[]>`
                     SELECT id, status FROM videos WHERE youtube_id = ${ytVideo.id} LIMIT 1
@@ -106,14 +113,14 @@ export async function GET(request: NextRequest) {
                         ) VALUES (
                             ${channelDbId}, ${ytVideo.id}, ${ytVideo.title},
                             ${ytVideo.description ?? null}, ${ytVideo.publishedAt ?? null},
-                            ${parseDuration(ytVideo.duration)}, ${ytVideo.thumbnailUrl ?? null},
+                            ${durationSeconds}, ${ytVideo.thumbnailUrl ?? null},
                             ${ytVideo.viewCount ?? null}, 'processing'
                         ) RETURNING id
                     `;
                     videoDbId = row.id;
                 }
 
-                const transcriptResult = await fetchTranscript(ytVideo.id);
+                const transcriptResult = await fetchTranscript(ytVideo.id, { durationSeconds });
                 if (!transcriptResult) {
                     await sql`UPDATE videos SET status = 'failed' WHERE id = ${videoDbId}`;
                     results.failed++;
@@ -134,18 +141,21 @@ export async function GET(request: NextRequest) {
                     console.error(`[Cron] LLM error for ${ytVideo.id}:`, llmError);
                 }
 
+                // Timed cues give the search chunks their deep-link timestamps.
+                const segments = sql.json(transcriptResult.segments as unknown as Parameters<typeof sql.json>[0]);
                 await sql`
                     INSERT INTO transcripts (
-                        video_id, raw_text, cleaned_text, summary, source, processing_status
+                        video_id, raw_text, cleaned_text, summary, source, segments, processing_status
                     ) VALUES (
                         ${videoDbId}, ${transcriptResult.text}, ${cleanedText},
-                        ${summary || null}, ${transcriptResult.source}, 'completed'
+                        ${summary || null}, ${transcriptResult.source}, ${segments}, 'completed'
                     )
                     ON CONFLICT (video_id) DO UPDATE SET
                         raw_text          = EXCLUDED.raw_text,
                         cleaned_text      = EXCLUDED.cleaned_text,
                         summary           = EXCLUDED.summary,
                         source            = EXCLUDED.source,
+                        segments          = EXCLUDED.segments,
                         processing_status = EXCLUDED.processing_status
                 `;
 
@@ -169,6 +179,7 @@ export async function GET(request: NextRequest) {
 
             } catch (videoError) {
                 console.error(`[Cron] Error processing ${ytVideo.id}:`, videoError);
+                await sql`UPDATE videos SET status = 'failed' WHERE youtube_id = ${ytVideo.id} AND status = 'processing'`;
                 results.failed++;
                 results.errors.push(`${ytVideo.id}: ${String(videoError)}`);
             }

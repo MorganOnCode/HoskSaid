@@ -172,6 +172,8 @@ export async function getLibraryVideos(opts: {
   limit?: number;
   offset?: number;
 }): Promise<{ rows: LibraryCard[]; total: number }> {
+  // Postgres text cannot hold NUL, and it can arrive in a URL as %00.
+  opts = Object.fromEntries(Object.entries(opts).map(([k, v]) => [k, typeof v === "string" ? v.replaceAll("\0", "") : v]));
   const { type, topic, sort = "recent", limit = 24, offset = 0 } = opts;
   const q = opts.q?.trim().slice(0, MAX_LIBRARY_QUERY) || null;
   const like = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
@@ -214,7 +216,7 @@ export async function getLibraryVideos(opts: {
                    OR EXISTS (SELECT 1 FROM video_tags vt2 JOIN tags tg2 ON tg2.id = vt2.tag_id WHERE vt2.video_id = v.id AND tg2.name ILIKE ${like})
                    OR v.id IN (SELECT video_id FROM fts))`
         : sql``}
-    ORDER BY ${order}
+    ORDER BY ${order}, v.youtube_id -- unique tiebreak, or OFFSET paging repeats and skips rows
     LIMIT ${limit} OFFSET ${offset}
   `;
   const total = rows[0]?.total ?? 0;

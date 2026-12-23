@@ -173,27 +173,6 @@ export async function processTranscript(rawText: string): Promise<{
 }
 
 /**
- * Generate a vector embedding for the given text using OpenAI text-embedding-3-small
- * Dimensions: 1536
- */
-export async function generateEmbedding(text: string): Promise<number[]> {
-    const client = getClient();
-
-    // Cleanup text to remove newlines/excess whitespace which can affect embeddings
-    const cleanText = text.replace(/\n/g, ' ').trim();
-
-    if (!cleanText) return [];
-
-    const response = await client.embeddings.create({
-        model: 'text-embedding-3-small',
-        input: cleanText,
-        dimensions: 1536
-    });
-
-    return response.data[0].embedding;
-}
-
-/**
  * Embed many texts in one request (the API takes up to 2,048 inputs). Returns
  * vectors in input order. Callers batch to ~100 to keep requests small.
  */

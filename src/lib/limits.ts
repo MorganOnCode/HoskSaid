@@ -24,7 +24,7 @@ export type Validated<T> = { ok: true; value: T } | { ok: false; error: string; 
 export function validateQuery(raw: unknown): Validated<string> {
   if (raw === undefined || raw === null) return { ok: false, error: "query_required" };
   if (typeof raw !== "string") return { ok: false, error: "invalid_query", detail: "query must be a string" };
-  const q = raw.trim();
+  const q = raw.replaceAll("\0", "").trim(); // Postgres text cannot hold NUL
   if (!q) return { ok: false, error: "query_required" };
   if (q.length > MAX_QUERY_CHARS) {
     return { ok: false, error: "query_too_long", detail: `query must be at most ${MAX_QUERY_CHARS} characters` };
@@ -36,9 +36,9 @@ export function isYoutubeId(s: unknown): s is string {
   return typeof s === "string" && YOUTUBE_ID_RE.test(s);
 }
 
-/** YYYY-MM-DD that is a real calendar date. */
+/** YYYY-MM-DD that is a real calendar date (Postgres has no year 0000). */
 export function isIsoDate(s: unknown): s is string {
-  if (typeof s !== "string" || !DATE_RE.test(s)) return false;
+  if (typeof s !== "string" || !DATE_RE.test(s) || s.startsWith("0000")) return false;
   const d = new Date(`${s}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
 }
@@ -56,6 +56,9 @@ export interface Scope {
 }
 
 export const EMPTY_SCOPE: Scope = { youtubeIds: null, topicSlugs: null, from: null, to: null };
+
+/** Last instant Postgres and Date agree on how to write ("9999-12-31" is a common "no end date"). */
+const MAX_SCOPE_MS = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
 
 /** Validate the Ask/MCP `filters` object. date_to is inclusive of that whole UTC day. */
 export function validateFilters(raw: unknown): Validated<{ filters: AskFilters | undefined; scope: Scope }> {
@@ -98,7 +101,7 @@ export function validateFilters(raw: unknown): Validated<{ filters: AskFilters |
     out[key] = v;
   }
   if (out.date_from) scope.from = new Date(`${out.date_from}T00:00:00Z`);
-  if (out.date_to) scope.to = new Date(new Date(`${out.date_to}T00:00:00Z`).getTime() + 86_400_000);
+  if (out.date_to) scope.to = new Date(Math.min(new Date(`${out.date_to}T00:00:00Z`).getTime() + 86_400_000, MAX_SCOPE_MS));
   if (scope.from && scope.to && scope.from >= scope.to) {
     return { ok: false, error: "invalid_filters", detail: "date_from must not be after date_to" };
   }
