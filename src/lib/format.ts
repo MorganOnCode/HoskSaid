@@ -25,9 +25,10 @@ export function formatDurationShort(seconds?: number | null): string {
   return h > 0 ? `${h}h ${m}m` : `${m} min`;
 }
 
+/** Calendar date in UTC, like every other date on the site (a local zone would shift it by a day). */
 export function formatDate(date?: string | null): string {
   if (!date) return "";
-  return new Date(date).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+  return new Date(date).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 }
 
 /** ISO date (YYYY-MM-DD) for API responses. */

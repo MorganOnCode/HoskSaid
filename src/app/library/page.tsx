@@ -33,7 +33,7 @@ export default async function LibraryPage({ searchParams }: { searchParams: Prom
   const limit = PAGE * page;
   const type = VIDEO_TYPES.find((t) => t === sp.type);
   const topic = typeof sp.topic === "string" && /^[a-z0-9-]{1,60}$/.test(sp.topic) ? sp.topic : undefined;
-  const q = (sp.q || "").slice(0, 200);
+  const q = typeof sp.q === "string" ? sp.q.slice(0, 200) : "";
 
   const [{ rows, total }, typeCounts] = await Promise.all([
     getLibraryVideos({ type, topic, q, sort, limit, offset: 0 }),

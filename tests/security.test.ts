@@ -5,6 +5,7 @@ import { buildCsp, canonicalRedirect, STATIC_SECURITY_HEADERS } from "../src/lib
 import { clampInt, isIsoDate, validateFilters, validateQuery } from "../src/lib/limits";
 import { readJsonBody } from "../src/lib/body";
 import { decodeEntities } from "../src/lib/text";
+import { formatDate } from "../src/lib/format";
 import { parseModelOutput, renumberCitations } from "../src/lib/ask-core";
 
 const env = { enabled: true, baseUrl: "https://thehosksaid.com", aliasHosts: [] as string[] };
@@ -74,4 +75,35 @@ test("citation parsing tolerates variants and never invents sources", () => {
   const r = renumberCitations("First [[3]], then [Source 1], bogus [9].", 3);
   assert.deepEqual(r.order, [3, 1]);
   assert.equal(r.text, "First [1], then [2], bogus .");
+});
+
+test("grouped citation markers are split, so every one points at its own source", () => {
+  const r = renumberCitations("First [3]. Both [1, 3]. Loose [2,9] and [Source 1, Source 2].", 3);
+  assert.deepEqual(r.order, [3, 1, 2]);
+  assert.equal(r.text, "First [1]. Both [2][1]. Loose [3] and [2][3].");
+});
+
+test("a model reply cut off mid-JSON shows its text, never raw JSON", () => {
+  assert.deepEqual(parseModelOutput('{"lede":"Short \\"take\\".","answer":"He said yes [1].\\n\\nThen he add'), {
+    lede: 'Short "take".',
+    answer: "He said yes [1].\n\nThen he add",
+  });
+  // Cut inside an escape sequence, and cut before any answer text.
+  assert.equal(parseModelOutput('{"lede":"L","answer":"one \\u00').answer, "one");
+  assert.deepEqual(parseModelOutput('{"lede":"Only a le'), { lede: "", answer: "" });
+  assert.deepEqual(parseModelOutput('{"lede":"","answer":""}'), { lede: "", answer: "" });
+});
+
+test("dates render as the UTC calendar day wherever the reader is", () => {
+  const tz = process.env.TZ;
+  try {
+    for (const zone of ["America/Los_Angeles", "Asia/Bangkok"]) {
+      process.env.TZ = zone;
+      assert.equal(formatDate("2026-12-19"), "Dec 19, 2026", zone);
+      assert.equal(formatDate("2026-12-19T23:30:00Z"), "Dec 19, 2026", zone);
+    }
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
 });

@@ -46,7 +46,23 @@ export function buildMessages(query: string, context: AskContextItem[]): ChatMes
   ];
 }
 
-/** Parse a model reply: the JSON contract, a fenced JSON block, or plain text. */
+/** A string field of a JSON object that was cut off (or is otherwise unparseable). */
+function salvageField(text: string, name: string): string {
+  const m = new RegExp(`"${name}"\\s*:\\s*"((?:[^"\\\\]|\\\\[\\s\\S])*)`).exec(text);
+  if (!m) return "";
+  const body = m[1].replace(/\\u[0-9a-f]{0,3}$/i, "").replace(/\r?\n/g, "\\n");
+  try {
+    return String(JSON.parse(`"${body}"`)).trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Parse a model reply: the JSON contract, a fenced JSON block, or plain text.
+ * A JSON reply that hit the output limit yields the answer text it got to; raw
+ * JSON is never returned as the answer.
+ */
 export function parseModelOutput(raw: string | null | undefined): { lede: string; answer: string } {
   const text = (raw ?? "").trim();
   if (!text) return { lede: "", answer: "" };
@@ -67,12 +83,20 @@ export function parseModelOutput(raw: string | null | undefined): { lede: string
       /* try the next shape */
     }
   }
+  const unfenced = text.replace(/^```(?:json)?\s*/i, "");
+  if (unfenced.startsWith("{")) {
+    const answer = salvageField(unfenced, "answer");
+    return { lede: answer ? salvageField(unfenced, "lede") : "", answer };
+  }
   return { lede: "", answer: text };
 }
 
-/** Normalise [[n]] / [Source n] to [n], then renumber to 1..M in order of first use. */
+/** Normalise [[n]] / [Source n] / [n, m] to [n] markers, then renumber to 1..M in order of first use. */
 export function renumberCitations(answer: string, maxIndex: number): { text: string; order: number[] } {
-  const normalised = answer.replace(/\[\[(\d+)\]\]/g, "[$1]").replace(/\[Source\s+(\d+)\]/gi, "[$1]");
+  const normalised = answer
+    .replace(/\[\[(\d+)\]\]/g, "[$1]")
+    .replace(/\[Source\s+(\d+)\]/gi, "[$1]")
+    .replace(/\[(?:Source\s+)?\d+(?:\s*[,;]\s*(?:Source\s+)?\d+)+\]/gi, (group) => (group.match(/\d+/g) ?? []).map((n) => `[${n}]`).join(""));
   const order: number[] = [];
   const re = /\[(\d+)\]/g;
   let m: RegExpExecArray | null;
